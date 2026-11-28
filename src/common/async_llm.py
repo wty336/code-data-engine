@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from openai import AsyncOpenAI
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
+
+from src.common.io import append_jsonl, load_completed_ids
+
+
+class BudgetExceededError(RuntimeError):
+    """Raised when estimated RMB spend exceeds configured soft budget cap."""
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class LLMBackend(Protocol):
+    async def complete(self, item_id: str, system_prompt: str, user_prompt: str, temperature: float) -> LLMResponse: ...
+
+
+class OpenAICompatibleBackend:
+    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 60.0) -> None:
+        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+        self._model = model
+
+    async def complete(self, item_id: str, system_prompt: str, user_prompt: str, temperature: float) -> LLMResponse:
+        resp = await self._client.chat.completions.create(
+            model=self._model,
+            temperature=temperature,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        )
+        msg = resp.choices[0].message.content or ""
+        usage = resp.usage
+        return LLMResponse(
+            text=msg,
+            prompt_tokens=int(usage.prompt_tokens) if usage else 0,
+            completion_tokens=int(usage.completion_tokens) if usage else 0,
+        )
+
+
+class AsyncBatchLLMRunner:
+    def __init__(
+        self,
+        backend: LLMBackend,
+        concurrency: int = 20,
+        max_budget_rmb: float = 50.0,
+        input_rmb_per_1m: float = 2.0,
+        output_rmb_per_1m: float = 8.0,
+        max_retries: int = 5,
+    ) -> None:
+        self.backend = backend
+        self.concurrency = concurrency
+        self.max_budget_rmb = max_budget_rmb
+        self.input_rmb_per_1m = input_rmb_per_1m
+        self.output_rmb_per_1m = output_rmb_per_1m
+        self.max_retries = max_retries
+
+    def estimate_rmb(self, prompt_tokens: int, completion_tokens: int) -> float:
+        return (prompt_tokens / 1_000_000.0) * self.input_rmb_per_1m + (
+            completion_tokens / 1_000_000.0
+        ) * self.output_rmb_per_1m
+
+    async def run_batch(
+        self,
+        items: list[dict[str, Any]],
+        output_path: Path,
+        system_prompt: str,
+        id_key: str = "id",
+        prompt_key: str = "user_prompt",
+        temperature: float = 0.0,
+    ) -> dict[str, Any]:
+        done_ids = load_completed_ids(output_path, key=id_key)
+        pending = [it for it in items if str(it[id_key]) not in done_ids]
+        sem = asyncio.Semaphore(self.concurrency)
+        write_lock = asyncio.Lock()
+
+        total_prompt = 0
+        total_completion = 0
+        processed = 0
+        failed = 0
+        budget_tripped = False
+
+        async def _worker(item: dict[str, Any]) -> None:
+            nonlocal total_prompt, total_completion, processed, failed, budget_tripped
+            item_id = str(item[id_key])
+            async with sem:
+                if budget_tripped:
+                    return
+                try:
+                    async for attempt in AsyncRetrying(
+                        stop=stop_after_attempt(self.max_retries),
+                        wait=wait_exponential(multiplier=0.05, min=0.05, max=2.0),
+                        retry=retry_if_exception_type(Exception),
+                        reraise=True,
+                    ):
+                        with attempt:
+                            res = await self.backend.complete(item_id, system_prompt, str(item[prompt_key]), temperature)
+                except Exception as exc:  # noqa: BLE001
+                    async with write_lock:
+                        failed += 1
+                        append_jsonl(output_path, {id_key: item_id, "error": str(exc), "raw_output": None})
+                    return
+
+                async with write_lock:
+                    total_prompt += res.prompt_tokens
+                    total_completion += res.completion_tokens
+                    processed += 1
+                    append_jsonl(
+                        output_path,
+                        {
+                            id_key: item_id,
+                            "raw_output": res.text,
+                            "prompt_tokens": res.prompt_tokens,
+                            "completion_tokens": res.completion_tokens,
+                            "error": None,
+                        },
+                    )
+                    if self.estimate_rmb(total_prompt, total_completion) > self.max_budget_rmb:
+                        budget_tripped = True
+
+        await asyncio.gather(*(_worker(it) for it in pending))
+        cost_rmb = self.estimate_rmb(total_prompt, total_completion)
+        if budget_tripped:
+            raise BudgetExceededError(f"Budget cap {self.max_budget_rmb} RMB exceeded (actual: {cost_rmb:.4f} RMB)")
+        return {
+            "total_input": len(items),
+            "skipped": len(items) - len(pending),
+            "processed": processed,
+            "failed": failed,
+            "prompt_tokens": total_prompt,
+            "completion_tokens": total_completion,
+            "estimated_rmb": round(cost_rmb, 4),
+        }
