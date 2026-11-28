@@ -1,0 +1,64 @@
+seed: 42
+tokenizer_name: "Qwen/Qwen3-4B-Base"
+embedding_model: "BAAI/bge-small-en-v1.5"
+work_dir: "data/curated"
+report_dir: "reports"
+min_kept_after_curation: 4000
+
+sources:
+  - name: "code_alpaca"
+    hf_path: "sahil2801/CodeAlpaca-20k"
+    split: "train"
+    sample_size: 20000
+    instruction_col: "instruction"
+    input_col: "input"
+    output_col: "output"
+  - name: "evol_instruct_code"
+    hf_path: "nickrosh/Evol-Instruct-Code-80k-v1"
+    split: "train"
+    sample_size: 60000
+    instruction_col: "instruction"
+    input_col: null
+    output_col: "output"
+  - name: "magicoder_oss"
+    hf_path: "ise-uiuc/Magicoder-OSS-Instruct-75K"
+    split: "train"
+    sample_size: 60000
+    instruction_col: "problem"
+    input_col: null
+    output_col: "solution"
+
+# Sampled strictly from raw_python_dirty_pool (after Step 1 Python language filter, before AST/dedup/classifier/PII)
+exp1_raw_baseline_size: 8000
+exp1_prime_raw_baseline_size: 2000
+
+cleaning:
+  min_prompt_tokens: 10
+  min_response_tokens: 20
+  max_total_tokens: 2048
+  min_effective_code_lines: 3
+  max_line_5gram_dup_ratio: 0.35
+  audit_samples_per_rule: 10
+
+dedup:
+  minhash_num_perm: 256
+  minhash_shingle_k: 5
+  minhash_threshold: 0.80
+  semantic_threshold: 0.90
+  sensitivity_thresholds: [0.85, 0.88, 0.90, 0.92, 0.95]
+
+classifier:
+  teacher_sample_size: 2000
+  api_base_url: "https://api.deepseek.com/v1"
+  api_model: "deepseek-chat"
+  concurrency: 20
+  max_budget_rmb: 10.0
+  min_predicted_score: 2.5
+  drop_bottom_quantile: 0.30
+  cv_folds: 5
+
+decontamination:
+  ngram_n: 10
+  semantic_threshold: 0.85
+  sensitivity_thresholds: [0.75, 0.80, 0.85, 0.90]
+  top_k_audit: 15

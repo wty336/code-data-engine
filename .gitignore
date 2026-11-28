@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+dist/
+build/
+.env
+data/raw/
+data/curated/*.parquet
+data/curated/*.jsonl
+data/curated/*.npz
+data/synthesized/*.jsonl
+data/formatted/*.jsonl
+checkpoints/
+outputs/
+*.log
