@@ -1567,7 +1567,7 @@ class MockDecontamEncoder:
     def encode(self, texts: list[str]) -> np.ndarray:
         out = []
         for t in texts:
-            if "close elements" in t.lower() or "two numbers closer than" in t.lower():
+            if "close elements" in t.lower() or "two numbers closer" in t.lower():
                 out.append([1.0, 0.0])
             else:
                 out.append([0.0, 1.0])
