@@ -10,6 +10,8 @@ data/raw/
 data/curated/*.parquet
 data/curated/*.jsonl
 data/curated/*.npz
+data/curated_smoke/
+reports_smoke/
 data/synthesized/*.jsonl
 data/formatted/*.jsonl
 checkpoints/

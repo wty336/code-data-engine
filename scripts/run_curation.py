@@ -71,6 +71,7 @@ def main() -> None:
         sources = [{**s, "sample_size": min(int(s["sample_size"]), args.limit_per_source)} for s in sources]
 
     raw_path = work_dir / "raw_dirty_pool.parquet"
+    print(f"[Stage 1/5] Loading sources into {raw_path} ...", flush=True)
     with timer.track("1_load_sources"):
         raw_samples = load_or_cache_raw_samples(
             sources,
@@ -79,8 +80,10 @@ def main() -> None:
             force_reload=args.force_reload,
             offline_fixture=args.offline_fixture,
         )
+    print(f"[Stage 1/5] Loaded {len(raw_samples)} raw samples ({timer.records['1_load_sources']['elapsed_sec']}s)", flush=True)
 
     raw_python_path = work_dir / "raw_python_dirty_pool.parquet"
+    print("[Stage 2/5] Running code-specific AST cleaning funnel ...", flush=True)
     with timer.track("2_cleaning_funnel"):
         token_counter = TokenCounter(None if args.offline_fixture else cfg["tokenizer_name"])
         clean_res = run_cleaning_funnel(raw_samples, CleaningConfig(**cfg["cleaning"]), token_counter, seed=seed)
@@ -93,7 +96,13 @@ def main() -> None:
             sample_dirty_baseline(python_dirty_dicts, int(cfg["exp1_prime_raw_baseline_size"]), seed=seed),
         )
         write_jsonl(work_dir / "dropped_audit_samples.jsonl", clean_res.dropped_audit)
+    print(
+        f"[Stage 2/5] Python dirty pool: {len(clean_res.python_dirty_pool)}, cleaned kept: {len(clean_res.kept)} "
+        f"({timer.records['2_cleaning_funnel']['elapsed_sec']}s)",
+        flush=True,
+    )
 
+    print("[Stage 3/5] Running 3-stage dedup (L1 exact / L2 structural MinHash / L3 semantic) ...", flush=True)
     with timer.track("3_three_stage_dedup"):
         encoder = SentenceTransformerEncoder(cfg["embedding_model"])
         dedup_res = run_three_stage_dedup(
@@ -102,7 +111,14 @@ def main() -> None:
             encoder=encoder,
             embedding_cache_path=work_dir / "embeddings.npz",
         )
+    print(
+        f"[Stage 3/5] Dedup kept: {len(dedup_res.kept)} (L1:-{dedup_res.stats.get('l1_exact_dropped', 0)}, "
+        f"L2:-{dedup_res.stats.get('l2_minhash_dropped', 0)}, L3:-{dedup_res.stats.get('l3_semantic_dropped', 0)}) "
+        f"({timer.records['3_three_stage_dedup']['elapsed_sec']}s)",
+        flush=True,
+    )
 
+    print("[Stage 4/5] Running teacher quality scoring and leak-free OOF classifier ...", flush=True)
     with timer.track("4_distill_classifier"):
         clf_cfg = cfg["classifier"]
         api_key = os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY", "")
@@ -119,7 +135,8 @@ def main() -> None:
             concurrency=int(clf_cfg["concurrency"]),
             max_budget_rmb=float(clf_cfg["max_budget_rmb"]),
         )
-        asyncio.run(runner.run_batch(teacher_items, output_path=teacher_out, system_prompt=TEACHER_SYSTEM_PROMPT, id_key="id"))
+        llm_stats = asyncio.run(runner.run_batch(teacher_items, output_path=teacher_out, system_prompt=TEACHER_SYSTEM_PROMPT, id_key="id"))
+        print(f"[Stage 4/5] Teacher LLM stats: {llm_stats}", flush=True)
 
         teacher_scores = {str(r["id"]): sc for r in read_jsonl(teacher_out) if (sc := parse_teacher_score(r.get("raw_output"))) is not None}
         clf_res = train_and_filter_quality(
@@ -128,7 +145,14 @@ def main() -> None:
             teacher_scores,
             ClassifierConfig(float(clf_cfg["min_predicted_score"]), float(clf_cfg["drop_bottom_quantile"]), int(clf_cfg["cv_folds"])),
         )
+    print(
+        f"[Stage 4/5] Classifier kept: {len(clf_res.kept)}, CV Spearman={clf_res.cv_metrics['spearman']}, "
+        f"MAE={clf_res.cv_metrics['mae']}, F1={clf_res.cv_metrics['binary_f1']} "
+        f"({timer.records['4_distill_classifier']['elapsed_sec']}s)",
+        flush=True,
+    )
 
+    print("[Stage 5/5] Running dual-mode EvalPlus (HumanEval+ / MBPP+) decontamination ...", flush=True)
     with timer.track("5_evalplus_decontam"):
         benchmarks = load_evalplus_benchmarks()
         decontam_res = run_dual_decontamination(
@@ -138,6 +162,11 @@ def main() -> None:
             encoder=encoder,
             sample_embeddings=dedup_res.embeddings,
         )
+    print(
+        f"[Stage 5/5] Decontam kept: {len(decontam_res.kept)}, contaminated: {decontam_res.stats['total_contaminated']} "
+        f"({timer.records['5_evalplus_decontam']['elapsed_sec']}s)",
+        flush=True,
+    )
 
     min_kept = args.min_kept if args.min_kept is not None else int(cfg.get("min_kept_after_curation", 0))
     if args.limit_per_source is None and args.offline_fixture is None and len(decontam_res.kept) < min_kept:
