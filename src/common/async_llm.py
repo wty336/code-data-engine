@@ -71,6 +71,9 @@ class AsyncBatchLLMRunner:
         self.input_rmb_per_1m = input_rmb_per_1m
         self.output_rmb_per_1m = output_rmb_per_1m
         self.max_retries = max_retries
+        self.cumulative_prompt_tokens = 0
+        self.cumulative_completion_tokens = 0
+        self._budget_tripped = False
 
     def estimate_rmb(self, prompt_tokens: int, completion_tokens: int) -> float:
         return (prompt_tokens / 1_000_000.0) * self.input_rmb_per_1m + (
@@ -87,6 +90,12 @@ class AsyncBatchLLMRunner:
         temperature: float = 0.0,
         show_progress: bool = False,
     ) -> dict[str, Any]:
+        if self._budget_tripped:
+            cumulative_rmb = self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens)
+            raise BudgetExceededError(
+                f"Budget cap {self.max_budget_rmb} RMB already exceeded (cumulative: {cumulative_rmb:.4f} RMB)"
+            )
+
         done_ids = load_completed_ids(output_path, key=id_key)
         pending = [it for it in items if str(it[id_key]) not in done_ids]
         sem = asyncio.Semaphore(self.concurrency)
@@ -97,13 +106,12 @@ class AsyncBatchLLMRunner:
         total_completion = 0
         processed = 0
         failed = 0
-        budget_tripped = False
 
         async def _worker(item: dict[str, Any]) -> None:
-            nonlocal total_prompt, total_completion, processed, failed, budget_tripped
+            nonlocal total_prompt, total_completion, processed, failed
             item_id = str(item[id_key])
             async with sem:
-                if budget_tripped:
+                if self._budget_tripped:
                     return
                 try:
                     async for attempt in AsyncRetrying(
@@ -124,6 +132,8 @@ class AsyncBatchLLMRunner:
                 async with write_lock:
                     total_prompt += res.prompt_tokens
                     total_completion += res.completion_tokens
+                    self.cumulative_prompt_tokens += res.prompt_tokens
+                    self.cumulative_completion_tokens += res.completion_tokens
                     processed += 1
                     append_jsonl(
                         output_path,
@@ -136,16 +146,20 @@ class AsyncBatchLLMRunner:
                         },
                     )
                     pbar.update(1)
-                    if self.estimate_rmb(total_prompt, total_completion) > self.max_budget_rmb:
-                        budget_tripped = True
+                    if self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens) > self.max_budget_rmb:
+                        self._budget_tripped = True
 
         try:
             await asyncio.gather(*(_worker(it) for it in pending))
         finally:
             pbar.close()
         cost_rmb = self.estimate_rmb(total_prompt, total_completion)
-        if budget_tripped:
-            raise BudgetExceededError(f"Budget cap {self.max_budget_rmb} RMB exceeded (actual: {cost_rmb:.4f} RMB)")
+        cumulative_rmb = self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens)
+        if self._budget_tripped:
+            raise BudgetExceededError(
+                f"Budget cap {self.max_budget_rmb} RMB exceeded "
+                f"(batch: {cost_rmb:.4f} RMB, cumulative: {cumulative_rmb:.4f} RMB)"
+            )
         return {
             "total_input": len(items),
             "skipped": len(items) - len(pending),
@@ -154,4 +168,5 @@ class AsyncBatchLLMRunner:
             "prompt_tokens": total_prompt,
             "completion_tokens": total_completion,
             "estimated_rmb": round(cost_rmb, 4),
+            "cumulative_rmb": round(cumulative_rmb, 4),
         }

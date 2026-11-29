@@ -12,14 +12,13 @@ from src.common.async_llm import (
     LLMBackend,
     OpenAICompatibleBackend,
 )
-from src.common.io import load_embeddings_npz, read_jsonl, write_jsonl
+from src.common.io import read_jsonl, write_jsonl
 from src.common.repro import StageTimer, set_seed, write_manifest
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem, load_evalplus_benchmarks
 from src.curation.dedup import (
     SentenceTransformerEncoder,
     TextEncoder,
-    mean_nearest_neighbor_distance,
 )
 from src.synthesis.ast_auditor import audit_synthesis_code
 from src.synthesis.generator import (
@@ -30,7 +29,13 @@ from src.synthesis.generator import (
     parse_blind_solution_response,
     parse_problem_and_tests,
 )
-from src.synthesis.postprocess import PostprocessConfig, run_synthesis_postprocess
+from src.synthesis.postprocess import (
+    PostprocessConfig,
+    compute_matched_pre_dedup_diversity,
+    encode_synthesis_records_with_cache,
+    load_stage1_clean_embeddings,
+    run_synthesis_postprocess,
+)
 from src.synthesis.quality_gate import (
     QUALITY_GATE_SYSTEM_PROMPT,
     GateConfig,
@@ -214,8 +219,10 @@ async def run_synthesis_pipeline(
         backend: LLMBackend = OpenAICompatibleBackend(api_key=api_key, base_url=api_base_url, model=api_model)
         encoder: TextEncoder = SentenceTransformerEncoder(cfg["embedding_model"])
         benchmarks = load_evalplus_benchmarks()
-        stage1_emb_path = Path(cfg["stage1_embeddings_cache"])
-        stage1_embeddings = load_embeddings_npz(stage1_emb_path) if stage1_emb_path.exists() else {}
+        stage1_embeddings = load_stage1_clean_embeddings(
+            clean_pool_path=Path(cfg["stage1_clean_pool"]),
+            emb_cache_path=Path(cfg["stage1_embeddings_cache"]),
+        )
         show_progress = True
     else:
         backend = deps.backend
@@ -261,17 +268,40 @@ async def run_synthesis_pipeline(
             else int(plan_cfg["sft_split_size"]),
             seed=seed,
         )
+        simula_emb_cache = work_dir / "synthesis_embeddings.npz"
+        naive_emb_cache = work_dir / "naive_embeddings.npz"
+        simula_pre_embs = encode_synthesis_records_with_cache(simula_gated, encoder=encoder, cache_path=simula_emb_cache) if simula_gated else {}
+        naive_pre_embs = encode_synthesis_records_with_cache(naive_gated, encoder=encoder, cache_path=naive_emb_cache) if naive_gated else {}
+        matched_n, simula_matched_pre_div, naive_matched_pre_div = compute_matched_pre_dedup_diversity(
+            np.vstack([simula_pre_embs[r.slot_id] for r in simula_gated]) if simula_gated else np.zeros((0, 0), dtype=np.float32),
+            np.vstack([naive_pre_embs[r.slot_id] for r in naive_gated]) if naive_gated else np.zeros((0, 0), dtype=np.float32),
+            seed=seed,
+        )
+
         post_res = run_synthesis_postprocess(
             records=simula_gated,
             stage1_embeddings=stage1_embeddings,
             benchmarks=benchmarks,
             encoder=encoder,
             config=pp_cfg,
-            embedding_cache_path=work_dir / "synthesis_embeddings.npz",
+            embedding_cache_path=simula_emb_cache,
         )
-        simula_div = float(post_res.stats["diversity_after_postprocess"])
-        naive_stmts = [r.problem_statement for r in naive_all if r.problem_statement]
-        naive_div = mean_nearest_neighbor_distance(encoder.encode(naive_stmts)) if len(naive_stmts) >= 2 else 0.0
+        naive_pp_cfg = PostprocessConfig(
+            internal_semantic_threshold=pp_cfg.internal_semantic_threshold,
+            cross_pool_semantic_threshold=pp_cfg.cross_pool_semantic_threshold,
+            decontam_ngram_n=pp_cfg.decontam_ngram_n,
+            decontam_semantic_threshold=pp_cfg.decontam_semantic_threshold,
+            sft_split_size=0,
+            seed=seed,
+        )
+        naive_post = run_synthesis_postprocess(
+            records=naive_gated,
+            stage1_embeddings=stage1_embeddings,
+            benchmarks=benchmarks,
+            encoder=encoder,
+            config=naive_pp_cfg,
+            embedding_cache_path=naive_emb_cache,
+        )
 
     min_kept = min_kept_override if min_kept_override is not None else int(plan_cfg["min_kept_after_synthesis"])
     if (not pilot_mode) and len(post_res.kept) < min_kept:
@@ -283,7 +313,7 @@ async def run_synthesis_pipeline(
     all_path = work_dir / "simula_all_records.jsonl"
     write_jsonl(sft_path, [r.model_dump() for r in post_res.sft_records])
     write_jsonl(rl_path, [r.model_dump() for r in post_res.rl_records])
-    write_jsonl(naive_path, [r.model_dump() for r in naive_gated])
+    write_jsonl(naive_path, [r.model_dump() for r in naive_post.kept])
     write_jsonl(all_path, [r.model_dump() for r in simula_all])
 
     all_usage = {**simula_usage, **naive_usage}
@@ -292,8 +322,10 @@ async def run_synthesis_pipeline(
         simula_all=simula_all,
         simula_post=post_res,
         naive_all=naive_all,
-        simula_diversity=simula_div,
-        naive_diversity=naive_div,
+        naive_post=naive_post,
+        matched_n=matched_n,
+        simula_matched_pre_div=simula_matched_pre_div,
+        naive_matched_pre_div=naive_matched_pre_div,
         pilot_mode=pilot_mode,
         target_final_samples=int(plan_cfg["target_final_samples"]),
         llm_usage=all_usage,
@@ -309,7 +341,13 @@ async def run_synthesis_pipeline(
             "naive_baseline": naive_path,
             "synthesis_ablation": report_path,
         },
-        metrics={"postprocess": post_res.stats, "llm_usage": all_usage, "runtime": timer.records},
+        metrics={
+            "postprocess": post_res.stats,
+            "naive_postprocess": naive_post.stats,
+            "matched_diversity": {"n": matched_n, "simula_pre_dedup": simula_matched_pre_div, "naive_pre_dedup": naive_matched_pre_div},
+            "llm_usage": all_usage,
+            "runtime": timer.records,
+        },
     )
     summary = {
         "pilot_mode": pilot_mode,
@@ -320,6 +358,7 @@ async def run_synthesis_pipeline(
         "final_kept": len(post_res.kept),
         "sft_count": len(post_res.sft_records),
         "rl_count": len(post_res.rl_records),
+        "matched_diversity_n": matched_n,
         "report_path": str(report_path),
     }
     print(f"Done! Stage 2 summary: {summary}", flush=True)

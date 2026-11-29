@@ -51,3 +51,31 @@ async def test_async_runner_budget_guard(tmp_path: Path) -> None:
     items = [{"id": f"i{i}", "user_prompt": "p"} for i in range(5)]
     with pytest.raises(BudgetExceededError):
         await runner.run_batch(items=items, output_path=out_file, system_prompt="sys", id_key="id")
+
+
+@pytest.mark.asyncio
+async def test_async_runner_cumulative_budget_across_batches(tmp_path: Path) -> None:
+    backend = FlakyMockBackend()
+    # Each call costs (100+50)/1e6 * 10000 = 1.5 RMB; cap 2.0 RMB allows batch 1 (1.5) but trips on batch 2 (3.0)
+    runner = AsyncBatchLLMRunner(
+        backend=backend,
+        concurrency=1,
+        max_budget_rmb=2.0,
+        input_rmb_per_1m=10000.0,
+        output_rmb_per_1m=10000.0,
+    )
+    stats1 = await runner.run_batch(
+        items=[{"id": "b1_1", "user_prompt": "p1"}],
+        output_path=tmp_path / "b1.jsonl",
+        system_prompt="sys",
+        id_key="id",
+    )
+    assert stats1["cumulative_rmb"] == pytest.approx(1.5)
+
+    with pytest.raises(BudgetExceededError):
+        await runner.run_batch(
+            items=[{"id": "b2_1", "user_prompt": "p2"}],
+            output_path=tmp_path / "b2.jsonl",
+            system_prompt="sys",
+            id_key="id",
+        )

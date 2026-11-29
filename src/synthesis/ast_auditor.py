@@ -18,6 +18,8 @@ FORBIDDEN_MODULES = frozenset(
         "pathlib",
         "tempfile",
         "sys",
+        "pytest",
+        "unittest",
     }
 )
 FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__", "input", "breakpoint"})

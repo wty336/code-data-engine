@@ -59,3 +59,28 @@ def test_parsers_return_none_on_malformed_output() -> None:
     assert parse_problem_and_tests("not json at all") is None
     assert parse_problem_and_tests('{"problem_statement": "x"}') is None
     assert parse_blind_solution_response("Here is an explanation without any code.") is None
+
+
+def test_strip_only_toplevel_asserts_and_prompts_forbid_pytest() -> None:
+    from src.synthesis.generator import (
+        PROBLEM_TEST_SYSTEM_PROMPT,
+        strip_trailing_asserts,
+    )
+
+    assert "pytest" in PROBLEM_TEST_SYSTEM_PROMPT.lower()
+    assert "try/except" in PROBLEM_TEST_SYSTEM_PROMPT.lower()
+
+    code = (
+        "def safe_div(a: int, b: int) -> float:\n"
+        "    assert b != 0, 'divisor must be nonzero'\n"
+        "    return a / b\n\n"
+        "assert safe_div(4, 2) == 2.0\n"
+        "assert (\n"
+        "    safe_div(9, 3) == 3.0\n"
+        ")\n"
+    )
+    cleaned = strip_trailing_asserts(code)
+    assert "assert b != 0" in cleaned
+    assert "safe_div(4, 2)" not in cleaned
+    assert "safe_div(9, 3)" not in cleaned
+    compile(cleaned, "<test>", "exec")

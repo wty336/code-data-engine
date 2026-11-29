@@ -112,9 +112,12 @@ async def test_stage2_e2e_pilot_pipeline_with_real_sandbox(tmp_path: Path) -> No
     assert summary["final_kept"] == 6
     assert summary["sft_count"] == 3
     assert summary["rl_count"] == 3
+    assert summary["matched_diversity_n"] == 2
     assert (tmp_path / "work" / "verifiable_sft.jsonl").exists()
     assert (tmp_path / "work" / "verifiable_rl_pool.jsonl").exists()
     assert (tmp_path / "work" / "naive_baseline.jsonl").exists()
     report_text = (tmp_path / "reports" / "synthesis_ablation.md").read_text(encoding="utf-8")
     assert "Pilot 留存率标定" in report_text
     assert "自愈收益" in report_text
+    assert "同口径语义多样性" in report_text
+    assert "内部语义去重淘汰" in report_text

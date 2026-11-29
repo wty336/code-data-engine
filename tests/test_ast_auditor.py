@@ -39,3 +39,7 @@ def test_ast_auditor_blocks_tautology_duplicates_missing_ep_and_dangerous_calls(
     r4 = audit_synthesis_code("def wrong_name(x): return x", tests_ok, entry_point="f", min_asserts=5)
     assert r4["passed"] is False
     assert any("entry_point" in r for r in r4["reasons"])
+
+    r5 = audit_synthesis_code(sol_ok, "import pytest\n" + tests_ok, entry_point="f", min_asserts=5)
+    assert r5["passed"] is False
+    assert any("pytest" in r for r in r5["reasons"])

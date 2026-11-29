@@ -4,7 +4,7 @@
 
 **Goal:** 构建端到端可验证 Python 代码合成引擎 `src/synthesis/` 与 `scripts/run_synthesis.py`，支持 **100 槽位 Pilot 留存率标定 → 全量动态扩容**，串联 Simula 3×27 分类树（40% 跨分支 Mix，`10/45/45` 难度倾斜）、**盲写解耦双阶段生成**（Call 1 题面+单测，Call 2 隐藏单测盲写带解释参考解）、AST 反作弊审计、**物理锁死单测的隔离沙盒与 Round 1 自愈环**、CuratorKIT 低温 Fail-Closed 门控、跨 Stage 1 池去重 + EvalPlus 二次去污（严格不触碰 `LiveCodeBench`），并按分层随机将高纯度产出**100% 物理互不相交切分**为 `verifiable_sft.jsonl`（1,000 条）与 `verifiable_rl_pool.jsonl`（1,200+ 条），同步生成 `naive_baseline.jsonl`（300 条）与量化对比报告 `reports/synthesis_ablation.md`。
 
-**Architecture:** 延续 Stage 1 的 Core 零重依赖内核分层架构，直接复用 `src/common/schemas.py`（`SynthesisRecord`）、`src/common/async_llm.py`（`AsyncBatchLLMRunner` 断点续传与预算熔断）、`src/common/io.py`（JSONL/Parquet/NPZ 缓存）以及 `src/curation/` 的去重与 EvalPlus 去污原语（直接加载 Stage 1 已落盘的 `data/curated/embeddings.npz` 零重复编码）。所有离线单元测试与端到端冒烟测试使用 Mock LLM + 参数化短超时真实本地沙盒（`timeout_sec=0.5`），确保全套 `pytest` 在 `< 5s` 内通过 CI。
+**Architecture:** 延续 Stage 1 的 Core 零重依赖内核分层架构，直接复用 `src/common/schemas.py`（`SynthesisRecord`）、`src/common/async_llm.py`（先升级为跨批次全局累计 RMB 预算账本）、`src/common/io.py`（JSONL/Parquet/NPZ 缓存）以及 `src/curation/` 的去重与 EvalPlus 去污原语（跨池去重严格只对齐 `real_clean_pool.parquet` 中的 `11,870` 个 ID）。所有离线单元测试与端到端冒烟测试使用 Mock LLM + 参数化短超时真实本地沙盒（`timeout_sec=0.5`），确保全套 `pytest` 在 `< 5s` 内通过 CI。
 
 **Tech Stack:** Python 3.10 (conda `cde-data`), `pydantic`, `pyyaml`, `numpy`, `ast`, `subprocess` (`python -I`), `concurrent.futures`, `sentence-transformers`, `openai`, `tenacity`, `tqdm`, `pytest`, `pytest-asyncio`, `ruff`.
 
@@ -17,19 +17,22 @@ code-data-engine/
 ├── configs/
 │   └── synthesis.yaml                       # Stage 2 Pilot/全量配置、LiteLLM/dfmodel、难度配比、超时、门控与 SFT/RL 切分参数
 ├── src/
+│   ├── common/
+│   │   └── async_llm.py                     # 升级：支持跨 run_batch 批次共享累计 Token/RMB 预算账本
 │   └── synthesis/
 │       ├── __init__.py
 │       ├── taxonomy_planner.py              # 3×27 Simula 分类树、40% 跨分支 Mix、10/45/45 难度规划、Naive 槽位与 Pilot 槽位反推公式
-│       ├── generator.py                     # 盲写解耦双阶段生成 Prompt（Call 1 题面+单测 / Call 2 隐藏单测盲写解）与严格 JSON/代码块解析
-│       ├── ast_auditor.py                   # AST 反作弊审计（语法、entry_point、≥5条不同调用断言、拦截永真/危险模块/写文件）
+│       ├── generator.py                     # 盲写解耦双阶段生成 Prompt（禁 pytest/try-except/中间变量）与 AST 顶层 assert 剥离
+│       ├── ast_auditor.py                   # AST 反作弊审计（语法、entry_point、≥5条直接调用断言、拦截永真/pytest/危险模块）
 │       ├── sandbox_runner.py                # 参数化独立进程 -I 隔离沙盒（临时目录、4KB 截断、并发批量执行、错误类型解析）
-│       ├── self_corrector.py                # 物理锁死 unit_tests 的 Round 1 Traceback 自愈环（剥离模型伪造 assert 并强制拼接原始单测）
+│       ├── self_corrector.py                # 物理锁死 unit_tests 的 Round 1 Traceback 自愈环（剥离顶层伪造 assert 并强制拼接原始单测）
 │       ├── quality_gate.py                  # CuratorKIT temperature=0.0 四维打分 + Fail-Closed 门控（单维 <3 或总分 <15 拒收）
-│       ├── postprocess.py                   # 合成内部去重 + 与 Stage 1 real_clean_pool 跨池去重 + EvalPlus 二次去污 + SFT/RL 互不相交分层切分
-│       └── report_writer.py                 # 自动生成 reports/synthesis_ablation.md（Pilot 留存率、Simula vs Naive 多样性/通过率、自愈增益、切分表）
+│       ├── postprocess.py                   # 仅对齐 real_clean_pool IDs 的跨池去重 + EvalPlus 二次去污 + 同口径多样性 + SFT/RL 互不相交切分
+│       └── report_writer.py                 # 自动生成 reports/synthesis_ablation.md（Simula vs Naive 同口径多样性/重复率/净留存率对比）
 ├── scripts/
 │   └── run_synthesis.py                     # Stage 2 CLI（--pilot 100 / --num-slots / --work-dir / --report-dir / --min-kept 硬断言）
 └── tests/
+    ├── test_async_llm.py                    # 新增跨批次累计预算熔断回归测试
     ├── test_taxonomy_planner.py
     ├── test_generator.py
     ├── test_ast_auditor.py
@@ -38,6 +41,78 @@ code-data-engine/
     ├── test_quality_gate.py
     ├── test_synthesis_postprocess.py
     └── test_synthesis_e2e_smoke.py
+```
+
+---
+
+### Task 0: `AsyncBatchLLMRunner` 升级跨批次累计 RMB 预算账本（`src/common/async_llm.py`）
+
+**Files:**
+- Modify: `src/common/async_llm.py`
+- Modify: `tests/test_async_llm.py`
+
+- [ ] **Step 1: 在 `tests/test_async_llm.py` 末尾追加跨批次累计预算熔断失败测试**
+
+```python
+@pytest.mark.asyncio
+async def test_async_runner_cumulative_budget_across_batches(tmp_path: Path) -> None:
+    backend = FlakyMockBackend()
+    # Each call costs (100+50)/1e6 * 10000 = 1.5 RMB; cap 2.0 RMB allows batch 1 (1.5) but trips on batch 2 (3.0)
+    runner = AsyncBatchLLMRunner(
+        backend=backend,
+        concurrency=1,
+        max_budget_rmb=2.0,
+        input_rmb_per_1m=10000.0,
+        output_rmb_per_1m=10000.0,
+    )
+    stats1 = await runner.run_batch(
+        items=[{"id": "b1_1", "user_prompt": "p1"}],
+        output_path=tmp_path / "b1.jsonl",
+        system_prompt="sys",
+        id_key="id",
+    )
+    assert stats1["cumulative_rmb"] == pytest.approx(1.5)
+
+    with pytest.raises(BudgetExceededError):
+        await runner.run_batch(
+            items=[{"id": "b2_1", "user_prompt": "p2"}],
+            output_path=tmp_path / "b2.jsonl",
+            system_prompt="sys",
+            id_key="id",
+        )
+```
+
+- [ ] **Step 2: 运行测试验证失败**
+
+Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_async_llm.py -v`
+Expected: FAIL (`KeyError: 'cumulative_rmb'` / `BudgetExceededError` not raised on second batch).
+
+- [ ] **Step 3: 更新 `src/common/async_llm.py` 增加实例级累计账本**
+
+在 `AsyncBatchLLMRunner.__init__` 中初始化：
+```python
+        self.cumulative_prompt_tokens = 0
+        self.cumulative_completion_tokens = 0
+        self._budget_tripped = False
+```
+在 `run_batch` 中：
+1. 入口检查：`if self._budget_tripped: raise BudgetExceededError(...)`；
+2. 每完成一条成功响应时，同时累加 `self.cumulative_prompt_tokens += res.prompt_tokens` 与 `self.cumulative_completion_tokens += res.completion_tokens`；
+3. 按 `self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens) > self.max_budget_rmb` 触发 `self._budget_tripped = True`；
+4. 返回字典保留 `"estimated_rmb"`（当前批次估算）并新增 `"cumulative_rmb": round(cumulative_rmb, 4)`。
+
+- [ ] **Step 4: 运行测试与 Lint 并提交**
+
+Run:
+```powershell
+E:\Anaconda\envs\cde-data\python.exe -m ruff check src tests
+E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_async_llm.py -v
+```
+Expected: `4 passed`, ruff 0 errors.
+Commit:
+```powershell
+git add src/common/async_llm.py tests/test_async_llm.py
+git commit -m "feat(common): track cumulative RMB spend across run_batch calls for Stage 2 budget guard"
 ```
 
 ---
@@ -394,6 +469,28 @@ def test_parsers_return_none_on_malformed_output() -> None:
     assert parse_problem_and_tests("not json at all") is None
     assert parse_problem_and_tests('{"problem_statement": "x"}') is None
     assert parse_blind_solution_response("Here is an explanation without any code.") is None
+
+
+def test_strip_only_toplevel_asserts_and_prompts_forbid_pytest() -> None:
+    from src.synthesis.generator import PROBLEM_TEST_SYSTEM_PROMPT, strip_trailing_asserts
+
+    assert "pytest" in PROBLEM_TEST_SYSTEM_PROMPT.lower()
+    assert "try/except" in PROBLEM_TEST_SYSTEM_PROMPT.lower()
+
+    code = (
+        "def safe_div(a: int, b: int) -> float:\n"
+        "    assert b != 0, 'divisor must be nonzero'\n"
+        "    return a / b\n\n"
+        "assert safe_div(4, 2) == 2.0\n"
+        "assert (\n"
+        "    safe_div(9, 3) == 3.0\n"
+        ")\n"
+    )
+    cleaned = strip_trailing_asserts(code)
+    assert "assert b != 0" in cleaned
+    assert "safe_div(4, 2)" not in cleaned
+    assert "safe_div(9, 3)" not in cleaned
+    compile(cleaned, "<test>", "exec")
 ```
 
 - [ ] **Step 2: 运行测试验证失败**
@@ -406,6 +503,7 @@ Expected: FAIL with `ModuleNotFoundError`.
 ```python
 from __future__ import annotations
 
+import ast
 import json
 import re
 from typing import Any
@@ -417,17 +515,20 @@ PROBLEM_TEST_SYSTEM_PROMPT = (
     "You are an expert Python algorithmic and software engineering problem author for verifiable LLM training. "
     "Design a self-contained, deterministic Python function specification and a thorough unit test suite. "
     "The problem MUST be solvable using only Python 3.10 standard library (no network, no filesystem writes, no randomness). "
+    "For input validation tasks, specify deterministic return values (e.g. None, False, empty collection, or error tuple) instead of raising exceptions. "
+    "In unit_tests, write ONLY standalone top-level `assert <entry_point>(...) ...` statements: "
+    "do NOT use pytest, unittest, try/except blocks, or helper intermediate variables. "
     "Return ONLY valid JSON with exact keys: "
     '{"problem_statement": "<clear specification with exact signature, input/output types, edge cases>", '
     '"entry_point": "<valid_python_function_name>", '
-    '"unit_tests": "<at least 6 diverse Python assert statements calling entry_point on normal, boundary, empty, and tricky cases>"}.'
+    '"unit_tests": "<at least 6 standalone Python assert statements calling entry_point directly on normal, boundary, empty, and tricky cases>"}.'
 )
 
 BLIND_SOLUTION_SYSTEM_PROMPT = (
     "You are a senior Python engineer writing clean, efficient, self-contained reference solutions. "
     "Implement the exact requested function using only Python 3.10 standard library. "
     "Respond with a concise 1-3 sentence approach explanation followed by a single ```python ... ``` code block. "
-    "Do NOT include example prints, main blocks, or assert statements inside the code block."
+    "Do NOT include example prints, main blocks, or top-level self-test assert statements inside the code block."
 )
 
 JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
@@ -438,7 +539,7 @@ def build_problem_test_prompt(slot: SynthesisSlot) -> str:
     if slot.mode == "naive_baseline":
         return (
             f"Create one original {slot.difficulty}-difficulty Python programming problem with a clear function signature "
-            "and at least 6 deterministic `assert` unit tests covering normal and edge cases. "
+            "and at least 6 standalone deterministic `assert <entry_point>(...)` unit tests (no pytest, no try/except, no helper variables). "
             "Output ONLY the required JSON object."
         )
     mix_clause = f"\n- Cross-branch engineering twist: `{slot.mix_tag}`" if slot.mix_tag else ""
@@ -447,8 +548,8 @@ def build_problem_test_prompt(slot: SynthesisSlot) -> str:
         f"- Taxonomy topic: `{slot.taxonomy_path}`{mix_clause}\n"
         f"- Target difficulty: `{slot.difficulty}`\n"
         f"- Requirements:\n"
-        f"  1. Specify the exact function name (`entry_point`), typed parameters, return type, and edge-case contract.\n"
-        f"  2. Write 6 to 10 concrete, deterministic `assert` statements in `unit_tests` (no helper mocks, no I/O).\n"
+        f"  1. Specify the exact function name (`entry_point`), typed parameters, return type, and deterministic edge-case return contract.\n"
+        f"  2. Write 6 to 10 standalone `assert <entry_point>(...) ...` statements in `unit_tests` (no pytest, no try/except, no intermediate variables, no I/O).\n"
         f"  3. Ensure every expected output in `unit_tests` is 100% mathematically verified against `problem_statement`.\n"
         f"Output ONLY the required JSON object."
     )
@@ -497,9 +598,21 @@ def parse_problem_and_tests(raw_text: str | None) -> dict[str, str] | None:
 
 
 def strip_trailing_asserts(code: str) -> str:
-    """Remove top-level assert lines if model accidentally included inline self-tests."""
+    """Remove ONLY top-level assert statements while preserving indented asserts inside function bodies."""
     lines = code.splitlines()
-    kept = [ln for ln in lines if not re.match(r"^\s*assert\b", ln)]
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        kept = [ln for ln in lines if not re.match(r"^assert\b", ln)]
+        return "\n".join(kept).strip()
+
+    drop_line_nos: set[int] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assert):
+            end_ln = getattr(node, "end_lineno", node.lineno) or node.lineno
+            drop_line_nos.update(range(node.lineno, end_ln + 1))
+
+    kept = [ln for idx, ln in enumerate(lines, start=1) if idx not in drop_line_nos]
     return "\n".join(kept).strip()
 
 
@@ -522,7 +635,7 @@ Run:
 E:\Anaconda\envs\cde-data\python.exe -m ruff check src tests
 E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_generator.py -v
 ```
-Expected: `3 passed`, ruff 0 errors.
+Expected: `4 passed`, ruff 0 errors.
 Commit:
 ```powershell
 git add src/synthesis/generator.py tests/test_generator.py
@@ -583,6 +696,10 @@ def test_ast_auditor_blocks_tautology_duplicates_missing_ep_and_dangerous_calls(
     r4 = audit_synthesis_code("def wrong_name(x): return x", tests_ok, entry_point="f", min_asserts=5)
     assert r4["passed"] is False
     assert any("entry_point" in r for r in r4["reasons"])
+
+    r5 = audit_synthesis_code(sol_ok, "import pytest\n" + tests_ok, entry_point="f", min_asserts=5)
+    assert r5["passed"] is False
+    assert any("pytest" in r for r in r5["reasons"])
 ```
 
 - [ ] **Step 2: 运行测试验证失败**
@@ -613,6 +730,8 @@ FORBIDDEN_MODULES = frozenset(
         "pathlib",
         "tempfile",
         "sys",
+        "pytest",
+        "unittest",
     }
 )
 FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__", "input", "breakpoint"})
@@ -1222,9 +1341,10 @@ git commit -m "feat(synthesis): add CuratorKIT temperature-0 Fail-Closed 4D qual
 
 > **关键不变量**：
 > 1. 合成池先内部语义去重（`cos >= 0.90`）；
-> 2. 再与 Stage 1 已落盘的 `embeddings.npz` 做跨池语义去重（`cos >= 0.90`，防止合成出 Stage 1 已有题）；
+> 2. 再仅与 Stage 1 **`real_clean_pool.parquet` 中的 11,870 个 ID** 对应的向量做跨池语义去重（`cos >= 0.90`，过滤掉 Stage 1 已淘汰样本，避免误杀合法合成题）；
 > 3. 再复用 `src/curation/decontamination.py` 对 `HumanEval+` (164) + `MBPP+` (378) 做二次双模去污（**严格不触碰 `LiveCodeBench`**）；
-> 4. 最后按 `difficulty` 分层抽样切分为 `verifiable_sft`（1,000 条）与 `verifiable_rl_pool`（剩余全部），代码级硬断言 **`set(sft_ids).isdisjoint(set(rl_ids))`**。
+> 4. 同时提供同口径对比工具 `compute_matched_pre_dedup_diversity`（门控后、去重前按相同样本数 `N` 对齐抽样），供 Simula 与 Naive Baseline 公平比较；
+> 5. 最后按 `difficulty` 分层抽样切分为 `verifiable_sft`（1,000 条）与 `verifiable_rl_pool`（剩余全部），代码级硬断言 **`set(sft_ids).isdisjoint(set(rl_ids))`**。
 
 - [ ] **Step 1: 编写失败测试 `tests/test_synthesis_postprocess.py`**
 
@@ -1235,10 +1355,13 @@ from pathlib import Path
 
 import numpy as np
 
+from src.common.io import save_embeddings_npz, save_parquet
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem
 from src.synthesis.postprocess import (
     PostprocessConfig,
+    compute_matched_pre_dedup_diversity,
+    load_stage1_clean_embeddings,
     run_synthesis_postprocess,
     split_disjoint_sft_rl,
 )
@@ -1329,6 +1452,27 @@ def test_split_disjoint_sft_rl_stratifies_by_difficulty() -> None:
     assert {r.slot_id for r in sft}.isdisjoint({r.slot_id for r in rl})
     assert sum(1 for r in sft if r.difficulty == "easy") >= 3
     assert sum(1 for r in sft if r.difficulty == "hard") >= 15
+
+
+def test_load_stage1_clean_embeddings_filters_dropped_ids_and_matched_diversity(tmp_path: Path) -> None:
+    clean_pq = tmp_path / "real_clean_pool.parquet"
+    emb_npz = tmp_path / "embeddings.npz"
+    save_parquet(clean_pq, [{"id": "clean_1", "source": "a", "instruction": "q", "response": "r"}])
+    save_embeddings_npz(
+        emb_npz,
+        {
+            "clean_1": np.asarray([1.0, 0.0], dtype=np.float32),
+            "dropped_1": np.asarray([0.0, 1.0], dtype=np.float32),
+        },
+    )
+    filtered = load_stage1_clean_embeddings(clean_pq, emb_npz)
+    assert set(filtered.keys()) == {"clean_1"}
+
+    sim_vecs = np.eye(6, dtype=np.float32)
+    naive_vecs = np.vstack([np.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)] * 3)
+    matched_n, sim_div, naive_div = compute_matched_pre_dedup_diversity(sim_vecs, naive_vecs, seed=42)
+    assert matched_n == 3
+    assert sim_div > naive_div
 ```
 
 - [ ] **Step 2: 运行测试验证失败**
@@ -1349,7 +1493,7 @@ from typing import Any
 
 import numpy as np
 
-from src.common.io import load_embeddings_npz, save_embeddings_npz
+from src.common.io import load_embeddings_npz, read_parquet, save_embeddings_npz
 from src.common.schemas import CodeSample, SynthesisRecord
 from src.curation.decontamination import (
     BenchmarkProblem,
@@ -1393,6 +1537,30 @@ def encode_synthesis_records_with_cache(
         if cache_path:
             save_embeddings_npz(cache_path, cached)
     return {r.slot_id: cached[r.slot_id] for r in records}
+
+
+def load_stage1_clean_embeddings(clean_pool_path: Path, emb_cache_path: Path) -> dict[str, np.ndarray]:
+    """Load Stage 1 embeddings filtered strictly to IDs present in real_clean_pool.parquet."""
+    if not clean_pool_path.exists() or not emb_cache_path.exists():
+        return {}
+    clean_ids = {str(r["id"]) for r in read_parquet(clean_pool_path) if "id" in r}
+    all_embs = load_embeddings_npz(emb_cache_path)
+    return {sid: vec for sid, vec in all_embs.items() if sid in clean_ids}
+
+
+def compute_matched_pre_dedup_diversity(
+    simula_vecs: np.ndarray,
+    naive_vecs: np.ndarray,
+    seed: int = 42,
+) -> tuple[int, float, float]:
+    """Compare pre-dedup semantic diversity at matched sample count N = min(len(simula), len(naive))."""
+    n = min(len(simula_vecs), len(naive_vecs))
+    if n < 2:
+        return n, 0.0, 0.0
+    rng = np.random.default_rng(seed)
+    sim_sub = simula_vecs[rng.choice(len(simula_vecs), size=n, replace=False)] if len(simula_vecs) > n else simula_vecs
+    naive_sub = naive_vecs[rng.choice(len(naive_vecs), size=n, replace=False)] if len(naive_vecs) > n else naive_vecs
+    return n, round(mean_nearest_neighbor_distance(sim_sub), 4), round(mean_nearest_neighbor_distance(naive_sub), 4)
 
 
 def split_disjoint_sft_rl(
@@ -1678,12 +1846,15 @@ async def test_stage2_e2e_pilot_pipeline_with_real_sandbox(tmp_path: Path) -> No
     assert summary["final_kept"] == 6
     assert summary["sft_count"] == 3
     assert summary["rl_count"] == 3
+    assert summary["matched_diversity_n"] == 2
     assert (tmp_path / "work" / "verifiable_sft.jsonl").exists()
     assert (tmp_path / "work" / "verifiable_rl_pool.jsonl").exists()
     assert (tmp_path / "work" / "naive_baseline.jsonl").exists()
     report_text = (tmp_path / "reports" / "synthesis_ablation.md").read_text(encoding="utf-8")
     assert "Pilot 留存率标定" in report_text
     assert "自愈收益" in report_text
+    assert "同口径语义多样性" in report_text
+    assert "内部语义去重淘汰" in report_text
     assert write_synthesis_ablation_report is not None
 ```
 
@@ -1739,8 +1910,10 @@ def write_synthesis_ablation_report(
     simula_all: list[SynthesisRecord],
     simula_post: PostprocessResult,
     naive_all: list[SynthesisRecord],
-    simula_diversity: float,
-    naive_diversity: float,
+    naive_post: PostprocessResult,
+    matched_n: int,
+    simula_matched_pre_div: float,
+    naive_matched_pre_div: float,
     pilot_mode: bool,
     target_final_samples: int,
     llm_usage: dict[str, Any] | None = None,
@@ -1749,13 +1922,16 @@ def write_synthesis_ablation_report(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     s_stat = _funnel_counts(simula_all)
     n_stat = _funnel_counts(naive_all)
-    retention = (len(simula_post.kept) / s_stat["total_slots"]) if s_stat["total_slots"] else 0.0
-    rec_slots = compute_recommended_slots(target_final_samples, retention)
+    s_ret = (len(simula_post.kept) / s_stat["total_slots"]) if s_stat["total_slots"] else 0.0
+    n_ret = (len(naive_post.kept) / n_stat["total_slots"]) if n_stat["total_slots"] else 0.0
+    s_dup_rate = (simula_post.stats["internal_dedup_dropped"] / simula_post.stats["input_count"]) if simula_post.stats["input_count"] else 0.0
+    n_dup_rate = (naive_post.stats["internal_dedup_dropped"] / naive_post.stats["input_count"]) if naive_post.stats["input_count"] else 0.0
+    rec_slots = compute_recommended_slots(target_final_samples, s_ret)
 
     lines = [
         "# Stage 2 可验证代码合成消融与审计报告\n",
         f"> 模式：`{'Pilot 标定模式' if pilot_mode else '全量合成模式'}` | 机制：盲写解耦双阶段生成 + 物理锁死单测自愈 (`tests_locked=True`) + CuratorKIT Fail-Closed 门控。\n",
-        "## 1. 端到端合成漏斗与 Pilot 留存率标定\n",
+        "## 1. 端到端合成漏斗与 Simula vs Naive 同口径消融\n",
         "| 指标 | Simula + 盲写解耦 | Naive Prompt Baseline |",
         "| :--- | ---: | ---: |",
         f"| 总槽位数 | {s_stat['total_slots']} | {n_stat['total_slots']} |",
@@ -1765,10 +1941,14 @@ def write_synthesis_ablation_report(
         f"| 锁死单测 Round 1 自愈修复 | +{s_stat['round1_healed']} | +{n_stat['round1_healed']} |",
         f"| 自愈后总执行通过 | {s_stat['exec_passed']} ({s_stat['post_heal_pass_rate']:.2%}) | {n_stat['exec_passed']} ({n_stat['post_heal_pass_rate']:.2%}) |",
         f"| CuratorKIT 低温门控通过 | {s_stat['gate_passed']} | {n_stat['gate_passed']} |",
-        f"| 语义多样性（平均近邻余弦距离） | `{simula_diversity:.4f}` | `{naive_diversity:.4f}` |",
+        f"| 内部语义去重淘汰 (`cos >= 0.90`) | {simula_post.stats['internal_dedup_dropped']} ({s_dup_rate:.2%}) | {naive_post.stats['internal_dedup_dropped']} ({n_dup_rate:.2%}) |",
+        f"| 跨池去重 + EvalPlus 去污淘汰 | {simula_post.stats['cross_pool_dropped'] + simula_post.stats['decontam_dropped']} | {naive_post.stats['cross_pool_dropped'] + naive_post.stats['decontam_dropped']} |",
+        f"| 最终净入库数（端到端净留存率） | {len(simula_post.kept)} ({s_ret:.2%}) | {len(naive_post.kept)} ({n_ret:.2%}) |",
+        f"| 同口径语义多样性（门控后去重前，匹配 `N={matched_n}`） | `{simula_matched_pre_div:.4f}` | `{naive_matched_pre_div:.4f}` |",
+        f"| 后处理最终多样性（去重去污后） | `{simula_post.stats['diversity_after_postprocess']:.4f}` | `{naive_post.stats['diversity_after_postprocess']:.4f}` |",
         "",
-        "### Pilot 留存率与全量槽位反推",
-        f"- **最终入库高纯度样本数**：`{len(simula_post.kept)}` / `{s_stat['total_slots']}`（端到端真实留存率 `r = {retention:.2%}`）",
+        "### Pilot 留存率标定与全量槽位反推",
+        f"- **最终入库高纯度样本数**：`{len(simula_post.kept)}` / `{s_stat['total_slots']}`（端到端真实留存率 `r = {s_ret:.2%}`）",
         f"- **目标产出 `{target_final_samples}` 条建议全量槽位数**：`N = ceil({target_final_samples} / r) = {rec_slots}`",
         "",
         "## 2. 报错栈自愈收益与 Round 0 失败类型分布\n",
@@ -1819,11 +1999,11 @@ import numpy as np
 import yaml
 
 from src.common.async_llm import AsyncBatchLLMRunner, LLMBackend, OpenAICompatibleBackend
-from src.common.io import load_embeddings_npz, read_jsonl, write_jsonl
+from src.common.io import read_jsonl, write_jsonl
 from src.common.repro import StageTimer, set_seed, write_manifest
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem, load_evalplus_benchmarks
-from src.curation.dedup import SentenceTransformerEncoder, TextEncoder, mean_nearest_neighbor_distance
+from src.curation.dedup import SentenceTransformerEncoder, TextEncoder
 from src.synthesis.ast_auditor import audit_synthesis_code
 from src.synthesis.generator import (
     BLIND_SOLUTION_SYSTEM_PROMPT,
@@ -1833,7 +2013,13 @@ from src.synthesis.generator import (
     parse_blind_solution_response,
     parse_problem_and_tests,
 )
-from src.synthesis.postprocess import PostprocessConfig, run_synthesis_postprocess
+from src.synthesis.postprocess import (
+    PostprocessConfig,
+    compute_matched_pre_dedup_diversity,
+    encode_synthesis_records_with_cache,
+    load_stage1_clean_embeddings,
+    run_synthesis_postprocess,
+)
 from src.synthesis.quality_gate import (
     QUALITY_GATE_SYSTEM_PROMPT,
     GateConfig,
@@ -2022,8 +2208,10 @@ async def run_synthesis_pipeline(
         backend: LLMBackend = OpenAICompatibleBackend(api_key=api_key, base_url=api_base_url, model=api_model)
         encoder: TextEncoder = SentenceTransformerEncoder(cfg["embedding_model"])
         benchmarks = load_evalplus_benchmarks()
-        stage1_emb_path = Path(cfg["stage1_embeddings_cache"])
-        stage1_embeddings = load_embeddings_npz(stage1_emb_path) if stage1_emb_path.exists() else {}
+        stage1_embeddings = load_stage1_clean_embeddings(
+            clean_pool_path=Path(cfg["stage1_clean_pool"]),
+            emb_cache_path=Path(cfg["stage1_embeddings_cache"]),
+        )
         show_progress = True
     else:
         backend = deps.backend
@@ -2067,17 +2255,40 @@ async def run_synthesis_pipeline(
             sft_split_size=min(int(plan_cfg["sft_split_size"]), max(1, len(simula_gated) // 2)) if pilot_mode else int(plan_cfg["sft_split_size"]),
             seed=seed,
         )
+        simula_emb_cache = work_dir / "synthesis_embeddings.npz"
+        naive_emb_cache = work_dir / "naive_embeddings.npz"
+        simula_pre_embs = encode_synthesis_records_with_cache(simula_gated, encoder=encoder, cache_path=simula_emb_cache) if simula_gated else {}
+        naive_pre_embs = encode_synthesis_records_with_cache(naive_gated, encoder=encoder, cache_path=naive_emb_cache) if naive_gated else {}
+        matched_n, simula_matched_pre_div, naive_matched_pre_div = compute_matched_pre_dedup_diversity(
+            np.vstack([simula_pre_embs[r.slot_id] for r in simula_gated]) if simula_gated else np.zeros((0, 0), dtype=np.float32),
+            np.vstack([naive_pre_embs[r.slot_id] for r in naive_gated]) if naive_gated else np.zeros((0, 0), dtype=np.float32),
+            seed=seed,
+        )
+
         post_res = run_synthesis_postprocess(
             records=simula_gated,
             stage1_embeddings=stage1_embeddings,
             benchmarks=benchmarks,
             encoder=encoder,
             config=pp_cfg,
-            embedding_cache_path=work_dir / "synthesis_embeddings.npz",
+            embedding_cache_path=simula_emb_cache,
         )
-        simula_div = float(post_res.stats["diversity_after_postprocess"])
-        naive_stmts = [r.problem_statement for r in naive_all if r.problem_statement]
-        naive_div = mean_nearest_neighbor_distance(encoder.encode(naive_stmts)) if len(naive_stmts) >= 2 else 0.0
+        naive_pp_cfg = PostprocessConfig(
+            internal_semantic_threshold=pp_cfg.internal_semantic_threshold,
+            cross_pool_semantic_threshold=pp_cfg.cross_pool_semantic_threshold,
+            decontam_ngram_n=pp_cfg.decontam_ngram_n,
+            decontam_semantic_threshold=pp_cfg.decontam_semantic_threshold,
+            sft_split_size=0,
+            seed=seed,
+        )
+        naive_post = run_synthesis_postprocess(
+            records=naive_gated,
+            stage1_embeddings=stage1_embeddings,
+            benchmarks=benchmarks,
+            encoder=encoder,
+            config=naive_pp_cfg,
+            embedding_cache_path=naive_emb_cache,
+        )
 
     min_kept = min_kept_override if min_kept_override is not None else int(plan_cfg["min_kept_after_synthesis"])
     if (not pilot_mode) and len(post_res.kept) < min_kept:
@@ -2089,7 +2300,7 @@ async def run_synthesis_pipeline(
     all_path = work_dir / "simula_all_records.jsonl"
     write_jsonl(sft_path, [r.model_dump() for r in post_res.sft_records])
     write_jsonl(rl_path, [r.model_dump() for r in post_res.rl_records])
-    write_jsonl(naive_path, [r.model_dump() for r in naive_gated])
+    write_jsonl(naive_path, [r.model_dump() for r in naive_post.kept])
     write_jsonl(all_path, [r.model_dump() for r in simula_all])
 
     all_usage = {**simula_usage, **naive_usage}
@@ -2098,8 +2309,10 @@ async def run_synthesis_pipeline(
         simula_all=simula_all,
         simula_post=post_res,
         naive_all=naive_all,
-        simula_diversity=simula_div,
-        naive_diversity=naive_div,
+        naive_post=naive_post,
+        matched_n=matched_n,
+        simula_matched_pre_div=simula_matched_pre_div,
+        naive_matched_pre_div=naive_matched_pre_div,
         pilot_mode=pilot_mode,
         target_final_samples=int(plan_cfg["target_final_samples"]),
         llm_usage=all_usage,
@@ -2115,7 +2328,13 @@ async def run_synthesis_pipeline(
             "naive_baseline": naive_path,
             "synthesis_ablation": report_path,
         },
-        metrics={"postprocess": post_res.stats, "llm_usage": all_usage, "runtime": timer.records},
+        metrics={
+            "postprocess": post_res.stats,
+            "naive_postprocess": naive_post.stats,
+            "matched_diversity": {"n": matched_n, "simula_pre_dedup": simula_matched_pre_div, "naive_pre_dedup": naive_matched_pre_div},
+            "llm_usage": all_usage,
+            "runtime": timer.records,
+        },
     )
     summary = {
         "pilot_mode": pilot_mode,
@@ -2126,6 +2345,7 @@ async def run_synthesis_pipeline(
         "final_kept": len(post_res.kept),
         "sft_count": len(post_res.sft_records),
         "rl_count": len(post_res.rl_records),
+        "matched_diversity_n": matched_n,
         "report_path": str(report_path),
     }
     print(f"Done! Stage 2 summary: {summary}", flush=True)
@@ -2187,7 +2407,7 @@ git commit -m "feat(synthesis): add ablation report writer, Pilot/full CLI, and 
 
 ## 自检核对清单（Spec Coverage & Consistency）
 
-1. **Spec 5.1（异步并发与成本守护）**：复用 `src/common/async_llm.py`（`concurrency=20`、`slot_id` 级断点续传、RMB 熔断）。
+1. **Spec 5.1（异步并发与成本守护）**：由 Task 0 + `src/common/async_llm.py` 跨批次累计账本覆盖（`concurrency=20`、`slot_id` 级断点续传、全流程共享 RMB 预算熔断）。
 2. **Spec 5.2（Pilot 标定 + Simula 3×27 + 40% Mix + 10/45/45 + SFT/RL 物理切分）**：由 Task 1（`taxonomy_planner.py`）、Task 7（`split_disjoint_sft_rl`）、Task 8（`--pilot 100` 与 `compute_recommended_slots`）完整覆盖。
-3. **Spec 5.3（盲写解耦 + AST 反作弊 + 锁死单测沙盒自愈 + CuratorKIT 低温 Fail-Closed + 跨池去重 + EvalPlus 二次去污）**：由 Task 2~7 完整覆盖，并配有专门的反作弊、防改卷、Fail-Closed、零交集回归单测。
+3. **Spec 5.3（盲写解耦 + AST 反作弊 + 锁死单测沙盒自愈 + CuratorKIT 低温 Fail-Closed + 跨池去重 + EvalPlus 二次去污）**：由 Task 2~7 完整覆盖，并配有仅剥离顶层 `assert`、禁 `pytest`/`try-except`、仅对齐 `real_clean_pool` IDs 跨池去重、Simula vs Naive 同口径多样性/重复率对比、零交集切分回归单测。
 4. **Stage 2 实施完成后建议执行路径**：先跑 `python scripts/run_synthesis.py --pilot 100 --work-dir data/synth_pilot --report-dir reports_pilot`，根据实测端到端留存率 $r$ 与 `dfmodel` 实际 Token 消耗动态确定全量 `--num-slots` 后再跑全量。

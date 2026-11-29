@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from src.common.io import load_embeddings_npz, save_embeddings_npz
+from src.common.io import load_embeddings_npz, read_parquet, save_embeddings_npz
 from src.common.schemas import CodeSample, SynthesisRecord
 from src.curation.decontamination import (
     BenchmarkProblem,
@@ -52,6 +52,30 @@ def encode_synthesis_records_with_cache(
         if cache_path:
             save_embeddings_npz(cache_path, cached)
     return {r.slot_id: cached[r.slot_id] for r in records}
+
+
+def load_stage1_clean_embeddings(clean_pool_path: Path, emb_cache_path: Path) -> dict[str, np.ndarray]:
+    """Load Stage 1 embeddings filtered strictly to IDs present in real_clean_pool.parquet."""
+    if not clean_pool_path.exists() or not emb_cache_path.exists():
+        return {}
+    clean_ids = {str(r["id"]) for r in read_parquet(clean_pool_path) if "id" in r}
+    all_embs = load_embeddings_npz(emb_cache_path)
+    return {sid: vec for sid, vec in all_embs.items() if sid in clean_ids}
+
+
+def compute_matched_pre_dedup_diversity(
+    simula_vecs: np.ndarray,
+    naive_vecs: np.ndarray,
+    seed: int = 42,
+) -> tuple[int, float, float]:
+    """Compare pre-dedup semantic diversity at matched sample count N = min(len(simula), len(naive))."""
+    n = min(len(simula_vecs), len(naive_vecs))
+    if n < 2:
+        return n, 0.0, 0.0
+    rng = np.random.default_rng(seed)
+    sim_sub = simula_vecs[rng.choice(len(simula_vecs), size=n, replace=False)] if len(simula_vecs) > n else simula_vecs
+    naive_sub = naive_vecs[rng.choice(len(naive_vecs), size=n, replace=False)] if len(naive_vecs) > n else naive_vecs
+    return n, round(mean_nearest_neighbor_distance(sim_sub), 4), round(mean_nearest_neighbor_distance(naive_sub), 4)
 
 
 def split_disjoint_sft_rl(

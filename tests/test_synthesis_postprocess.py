@@ -4,10 +4,13 @@ from pathlib import Path
 
 import numpy as np
 
+from src.common.io import save_embeddings_npz, save_parquet
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem
 from src.synthesis.postprocess import (
     PostprocessConfig,
+    compute_matched_pre_dedup_diversity,
+    load_stage1_clean_embeddings,
     run_synthesis_postprocess,
     split_disjoint_sft_rl,
 )
@@ -98,3 +101,24 @@ def test_split_disjoint_sft_rl_stratifies_by_difficulty() -> None:
     assert {r.slot_id for r in sft}.isdisjoint({r.slot_id for r in rl})
     assert sum(1 for r in sft if r.difficulty == "easy") >= 3
     assert sum(1 for r in sft if r.difficulty == "hard") >= 15
+
+
+def test_load_stage1_clean_embeddings_filters_dropped_ids_and_matched_diversity(tmp_path: Path) -> None:
+    clean_pq = tmp_path / "real_clean_pool.parquet"
+    emb_npz = tmp_path / "embeddings.npz"
+    save_parquet(clean_pq, [{"id": "clean_1", "source": "a", "instruction": "q", "response": "r"}])
+    save_embeddings_npz(
+        emb_npz,
+        {
+            "clean_1": np.asarray([1.0, 0.0], dtype=np.float32),
+            "dropped_1": np.asarray([0.0, 1.0], dtype=np.float32),
+        },
+    )
+    filtered = load_stage1_clean_embeddings(clean_pq, emb_npz)
+    assert set(filtered.keys()) == {"clean_1"}
+
+    sim_vecs = np.eye(6, dtype=np.float32)
+    naive_vecs = np.vstack([np.asarray([1.0, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)] * 3)
+    matched_n, sim_div, naive_div = compute_matched_pre_dedup_diversity(sim_vecs, naive_vecs, seed=42)
+    assert matched_n == 3
+    assert sim_div > naive_div

@@ -41,8 +41,10 @@ def write_synthesis_ablation_report(
     simula_all: list[SynthesisRecord],
     simula_post: PostprocessResult,
     naive_all: list[SynthesisRecord],
-    simula_diversity: float,
-    naive_diversity: float,
+    naive_post: PostprocessResult,
+    matched_n: int,
+    simula_matched_pre_div: float,
+    naive_matched_pre_div: float,
     pilot_mode: bool,
     target_final_samples: int,
     llm_usage: dict[str, Any] | None = None,
@@ -51,13 +53,16 @@ def write_synthesis_ablation_report(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     s_stat = _funnel_counts(simula_all)
     n_stat = _funnel_counts(naive_all)
-    retention = (len(simula_post.kept) / s_stat["total_slots"]) if s_stat["total_slots"] else 0.0
-    rec_slots = compute_recommended_slots(target_final_samples, retention)
+    s_ret = (len(simula_post.kept) / s_stat["total_slots"]) if s_stat["total_slots"] else 0.0
+    n_ret = (len(naive_post.kept) / n_stat["total_slots"]) if n_stat["total_slots"] else 0.0
+    s_dup_rate = (simula_post.stats["internal_dedup_dropped"] / simula_post.stats["input_count"]) if simula_post.stats["input_count"] else 0.0
+    n_dup_rate = (naive_post.stats["internal_dedup_dropped"] / naive_post.stats["input_count"]) if naive_post.stats["input_count"] else 0.0
+    rec_slots = compute_recommended_slots(target_final_samples, s_ret)
 
     lines = [
         "# Stage 2 可验证代码合成消融与审计报告\n",
         f"> 模式：`{'Pilot 标定模式' if pilot_mode else '全量合成模式'}` | 机制：盲写解耦双阶段生成 + 物理锁死单测自愈 (`tests_locked=True`) + CuratorKIT Fail-Closed 门控。\n",
-        "## 1. 端到端合成漏斗与 Pilot 留存率标定\n",
+        "## 1. 端到端合成漏斗与 Simula vs Naive 同口径消融\n",
         "| 指标 | Simula + 盲写解耦 | Naive Prompt Baseline |",
         "| :--- | ---: | ---: |",
         f"| 总槽位数 | {s_stat['total_slots']} | {n_stat['total_slots']} |",
@@ -67,10 +72,14 @@ def write_synthesis_ablation_report(
         f"| 锁死单测 Round 1 自愈修复 | +{s_stat['round1_healed']} | +{n_stat['round1_healed']} |",
         f"| 自愈后总执行通过 | {s_stat['exec_passed']} ({s_stat['post_heal_pass_rate']:.2%}) | {n_stat['exec_passed']} ({n_stat['post_heal_pass_rate']:.2%}) |",
         f"| CuratorKIT 低温门控通过 | {s_stat['gate_passed']} | {n_stat['gate_passed']} |",
-        f"| 语义多样性（平均近邻余弦距离） | `{simula_diversity:.4f}` | `{naive_diversity:.4f}` |",
+        f"| 内部语义去重淘汰 (`cos >= 0.90`) | {simula_post.stats['internal_dedup_dropped']} ({s_dup_rate:.2%}) | {naive_post.stats['internal_dedup_dropped']} ({n_dup_rate:.2%}) |",
+        f"| 跨池去重 + EvalPlus 去污淘汰 | {simula_post.stats['cross_pool_dropped'] + simula_post.stats['decontam_dropped']} | {naive_post.stats['cross_pool_dropped'] + naive_post.stats['decontam_dropped']} |",
+        f"| 最终净入库数（端到端净留存率） | {len(simula_post.kept)} ({s_ret:.2%}) | {len(naive_post.kept)} ({n_ret:.2%}) |",
+        f"| 同口径语义多样性（门控后去重前，匹配 `N={matched_n}`） | `{simula_matched_pre_div:.4f}` | `{naive_matched_pre_div:.4f}` |",
+        f"| 后处理最终多样性（去重去污后） | `{simula_post.stats['diversity_after_postprocess']:.4f}` | `{naive_post.stats['diversity_after_postprocess']:.4f}` |",
         "",
-        "### Pilot 留存率与全量槽位反推",
-        f"- **最终入库高纯度样本数**：`{len(simula_post.kept)}` / `{s_stat['total_slots']}`（端到端真实留存率 `r = {retention:.2%}`）",
+        "### Pilot 留存率标定与全量槽位反推",
+        f"- **最终入库高纯度样本数**：`{len(simula_post.kept)}` / `{s_stat['total_slots']}`（端到端真实留存率 `r = {s_ret:.2%}`）",
         f"- **目标产出 `{target_final_samples}` 条建议全量槽位数**：`N = ceil({target_final_samples} / r) = {rec_slots}`",
         "",
         "## 2. 报错栈自愈收益与 Round 0 失败类型分布\n",
