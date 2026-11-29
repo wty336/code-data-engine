@@ -1,5 +1,6 @@
 # Stage 1: 代码语料治理引擎（Repository Scaffold + Common + Curation）实施计划
 
+> **Status:** ✅ COMPLETED (2026-11-29) — Task 1 ~ Task 9 已全部按 TDD 实现并通过 `ruff` + 13 项离线 `pytest`，同时已完成 60,000 条真实三源全量运行（`27,258` 条纯 Python 脏池、`11,870` 条去污精筛池、`2,000/2,000` 教师 OOF CV Spearman=`0.4054`，4 份正式报告已提交入库 `3515fcb`）。  
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 搭建独立 Git 仓库 `code-data-engine`（关联 `https://github.com/wty336/code-data-engine.git`，含 MIT `LICENSE` 与 GitHub Actions CI），实现公共工程原语（Schema、JSONL/Parquet IO、异步高并发断点续传 LLM 客户端、Token 统计、阶段计时/内存监控）以及完整的 Stage 1 上游代码语料治理引擎（容错多源加载 ~140K 扫描 + 离线 Fixture 兜底、Step 1 粗筛深拷贝快照纯 Python 原始脏池 `raw_python_dirty_pool.parquet` 供 `Exp 1 / Exp 1'` 无语言混杂抽样、代码专用 AST 清洗漏斗、变量名无关 256-perm MinHash + 缓存化语义三级去重、分层抽样与无 in-sample 泄漏的质量分类器蒸馏、EvalPlus 双模去污与阈值敏感性扫描、硬性产出量断言及 4 份量化审计报告）。
@@ -67,7 +68,7 @@ code-data-engine/
 - Create: `src/__init__.py`, `src/common/__init__.py`, `src/curation/__init__.py`
 - Create: `tests/fixtures/offline_code_samples.jsonl`
 
-- [ ] **Step 1: 创建 `.gitignore`, `LICENSE`, `.github/workflows/ci.yml`, `pyproject.toml`**
+- [x] **Step 1: 创建 `.gitignore`, `LICENSE`, `.github/workflows/ci.yml`, `pyproject.toml`**
 
 `.gitignore`:
 ```gitignore
@@ -175,7 +176,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 ```
 
-- [ ] **Step 2: 创建 `configs/curation.yaml`（含 256-perm MinHash、敏感性扫描阈值、Exp 1/1' 脏基线与硬产出断言）**
+- [x] **Step 2: 创建 `configs/curation.yaml`（含 256-perm MinHash、敏感性扫描阈值、Exp 1/1' 脏基线与硬产出断言）**
 
 ```yaml
 seed: 42
@@ -244,7 +245,7 @@ decontamination:
   top_k_audit: 15
 ```
 
-- [ ] **Step 3: 创建包初始化文件、初始 `README.md`、离线 Fixture 并初始化 conda 环境与 Git**
+- [x] **Step 3: 创建包初始化文件、初始 `README.md`、离线 Fixture 并初始化 conda 环境与 Git**
 
 在 `tests/fixtures/offline_code_samples.jsonl` 中写入 28 条精心构造的离线样例（覆盖 3 个来源、`code_alpaca`/`evol_instruct_code`/`magicoder_oss`，包含合法多样 Python——确保不少于 10 条满足默认 Token 长度阈值且涵盖有效代码行 3~4 行与 ≥5 行的梯度样本以支撑 `--offline-mock` 全流程 5 折 CV、混合 `bash`+无标签 Python 块、JS 样本、语法错误、空壳 `pass`、AI 拒答、PII 密钥、变量重命名重复代码、语义近重复以及 1 条故意模拟 HumanEval/0 泄露的样本）。
 
@@ -271,7 +272,7 @@ Expected: `conda run -n cde-data pytest --version` 输出 pytest 8.x，`git log 
 - Create: `src/common/repro.py`
 - Test: `tests/test_common.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_common.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_common.py`**
 
 ```python
 from __future__ import annotations
@@ -334,12 +335,12 @@ def test_token_counter_timer_and_manifest(tmp_path: Path) -> None:
     assert len(sha256_file(data_file)) == 64
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_common.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `schemas.py`, `io.py`, `token_utils.py`, `repro.py`**
+- [x] **Step 3: 实现 `schemas.py`, `io.py`, `token_utils.py`, `repro.py`**
 
 `src/common/schemas.py`:
 ```python
@@ -581,7 +582,7 @@ def write_manifest(path: Path, stage: str, config: dict[str, Any], outputs: dict
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_common.py -v`
 Expected: `2 passed`.
@@ -599,7 +600,7 @@ git commit -m "feat(common): add schemas, JSONL/Parquet/NPZ IO, token counter, s
 - Create: `src/common/async_llm.py`
 - Test: `tests/test_async_llm.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_async_llm.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_async_llm.py`**
 
 ```python
 from __future__ import annotations
@@ -686,12 +687,12 @@ async def test_async_runner_retries_previous_failed_records_on_resume(tmp_path: 
     assert stats2["failed"] == 0
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_async_llm.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/common/async_llm.py`**
+- [x] **Step 3: 实现 `src/common/async_llm.py`**
 
 ```python
 from __future__ import annotations
@@ -838,7 +839,7 @@ class AsyncBatchLLMRunner:
         }
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_async_llm.py -v`
 Expected: `3 passed`.
@@ -856,7 +857,7 @@ git commit -m "feat(common): add async batch LLM runner with retry, resume, and 
 - Create: `src/curation/loader.py`
 - Test: `tests/test_loader.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_loader.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_loader.py`**
 
 ```python
 from __future__ import annotations
@@ -898,12 +899,12 @@ def test_loader_prefers_local_cache_and_reads_offline_fixture(tmp_path: Path) ->
     assert len(offline) >= 20
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_loader.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/loader.py`**
+- [x] **Step 3: 实现 `src/curation/loader.py`**
 
 ```python
 from __future__ import annotations
@@ -984,7 +985,7 @@ def sample_dirty_baseline(rows: list[dict[str, Any]], n: int, seed: int = 42) ->
     return rng.sample(rows, min(n, len(rows)))
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_loader.py -v`
 Expected: `2 passed`.
@@ -1002,7 +1003,7 @@ git commit -m "feat(curation): add cache-first resilient HF loader, offline fixt
 - Create: `src/curation/cleaning_funnel.py`
 - Test: `tests/test_cleaning_funnel.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_cleaning_funnel.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_cleaning_funnel.py`**
 
 ```python
 from __future__ import annotations
@@ -1055,12 +1056,12 @@ def test_cleaning_funnel_preserves_valid_python_and_filters_noise() -> None:
     assert len(res.funnel_steps) == 6
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_cleaning_funnel.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/cleaning_funnel.py`**
+- [x] **Step 3: 实现 `src/curation/cleaning_funnel.py`**
 
 ```python
 from __future__ import annotations
@@ -1267,7 +1268,7 @@ def run_cleaning_funnel(
     return CleaningResult(kept=current, python_dirty_pool=python_dirty_pool, funnel_steps=steps, dropped_audit=audit)
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_cleaning_funnel.py -v`
 Expected: `1 passed`.
@@ -1285,7 +1286,7 @@ git commit -m "feat(curation): add code-specific AST cleaning funnel with PII re
 - Create: `src/curation/dedup.py`
 - Test: `tests/test_dedup.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_dedup.py`（重点验证改变量名仍被 MinHash 抓出 + `embeddings` 按 `id` 索引 + 敏感性表）**
+- [x] **Step 1: 编写失败测试 `tests/test_dedup.py`（重点验证改变量名仍被 MinHash 抓出 + `embeddings` 按 `id` 索引 + 敏感性表）**
 
 ```python
 from __future__ import annotations
@@ -1334,12 +1335,12 @@ def test_three_stage_dedup_dict_embeddings_and_sensitivity() -> None:
     assert len(res.sensitivity_table) >= 3
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_dedup.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/dedup.py`**
+- [x] **Step 3: 实现 `src/curation/dedup.py`**
 
 ```python
 from __future__ import annotations
@@ -1535,7 +1536,7 @@ def run_three_stage_dedup(
     return DedupResult(kept=l3_kept, embeddings=final_emb_map, stats=stats, duplicate_examples=dup_examples, sensitivity_table=sensitivity_table)
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_dedup.py -v`
 Expected: `2 passed`.
@@ -1553,7 +1554,7 @@ git commit -m "feat(curation): add identifier-normalized 256-perm MinHash, ID-ke
 - Create: `src/curation/decontamination.py`
 - Test: `tests/test_decontamination.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_decontamination.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_decontamination.py`**
 
 ```python
 from __future__ import annotations
@@ -1598,12 +1599,12 @@ def test_dual_decontamination_catches_leaks_and_reports_sensitivity() -> None:
     assert len(res.sensitivity_table) == 4
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_decontamination.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/decontamination.py`**
+- [x] **Step 3: 实现 `src/curation/decontamination.py`**
 
 ```python
 from __future__ import annotations
@@ -1734,7 +1735,7 @@ def run_dual_decontamination(
     return DecontamResult(kept=kept, contaminated=contaminated, top_audit_rows=audit_candidates[: config.top_k_audit], sensitivity_table=sensitivity_table, stats=stats)
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_decontamination.py -v`
 Expected: `1 passed`.
@@ -1752,7 +1753,7 @@ git commit -m "feat(curation): add dual-mode EvalPlus decontamination with thres
 - Create: `src/curation/quality_classifier.py`
 - Test: `tests/test_quality_classifier.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_quality_classifier.py`（锁定分层抽样 + OOF 无泄漏打分回归断言）**
+- [x] **Step 1: 编写失败测试 `tests/test_quality_classifier.py`（锁定分层抽样 + OOF 无泄漏打分回归断言）**
 
 ```python
 from __future__ import annotations
@@ -1808,12 +1809,12 @@ def test_no_in_sample_leakage_labeled_uses_oof_and_unlabeled_uses_full_fit() -> 
             assert s.meta["quality_score_source"] == "full_fit"
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_quality_classifier.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/quality_classifier.py`**
+- [x] **Step 3: 实现 `src/curation/quality_classifier.py`**
 
 ```python
 from __future__ import annotations
@@ -1991,7 +1992,7 @@ def train_and_filter_quality(
     return ClassifierFilterResult(kept=kept, dropped=dropped, cv_metrics=cv_metrics, threshold_used=threshold)
 ```
 
-- [ ] **Step 4: 运行测试并提交**
+- [x] **Step 4: 运行测试并提交**
 
 Run: `conda run -n cde-data pytest tests/test_quality_classifier.py -v`
 Expected: `2 passed`.
@@ -2010,7 +2011,7 @@ git commit -m "feat(curation): add stratified teacher sampling and leak-free OOF
 - Create: `scripts/run_curation.py`
 - Test: `tests/test_curation_e2e_smoke.py`
 
-- [ ] **Step 1: 编写离线端到端冒烟测试 `tests/test_curation_e2e_smoke.py`（直接读取 `tests/fixtures/offline_code_samples.jsonl`）**
+- [x] **Step 1: 编写离线端到端冒烟测试 `tests/test_curation_e2e_smoke.py`（直接读取 `tests/fixtures/offline_code_samples.jsonl`）**
 
 ```python
 from __future__ import annotations
@@ -2082,12 +2083,12 @@ def test_run_curation_cli_offline_mock_end_to_end(tmp_path: Path) -> None:
         assert (report_dir / name).exists()
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `conda run -n cde-data pytest tests/test_curation_e2e_smoke.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/curation/report_writer.py` 与 `scripts/run_curation.py`**
+- [x] **Step 3: 实现 `src/curation/report_writer.py` 与 `scripts/run_curation.py`**
 
 `src/curation/report_writer.py`:
 ```python
@@ -2345,7 +2346,7 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 4: 运行全套测试并提交**
+- [x] **Step 4: 运行全套测试并提交**
 
 Run: `conda run -n cde-data pytest -v --durations=10`
 Expected: 全套单元测试 + 离线 Fixture 端到端冒烟测试 `< 5s` 全部通过。
