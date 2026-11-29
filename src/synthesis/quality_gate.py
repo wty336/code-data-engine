@@ -27,10 +27,10 @@ class GateConfig:
 
 def build_quality_gate_prompt(record: SynthesisRecord) -> str:
     return (
-        f"Problem Statement:\n{record.problem_statement[:1800]}\n\n"
+        f"Problem Statement:\n{record.problem_statement}\n\n"
         f"Entry Point: `{record.entry_point}`\n\n"
-        f"Reference Solution:\n```python\n{record.reference_solution[:2400]}\n```\n\n"
-        f"Unit Tests:\n```python\n{record.unit_tests[:1800]}\n```\n\n"
+        f"Reference Solution:\n```python\n{record.reference_solution}\n```\n\n"
+        f"Unit Tests:\n```python\n{record.unit_tests}\n```\n\n"
         "Audit all 4 dimensions strictly and return JSON only."
     )
 

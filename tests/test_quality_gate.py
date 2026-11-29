@@ -47,3 +47,20 @@ def test_quality_gate_prompt_and_fail_closed_rules() -> None:
     assert evaluate_quality_gate_output("not valid json", cfg)["passed"] is False
     assert evaluate_quality_gate_output('{"clarity": 5, "style": 5}', cfg)["passed"] is False
     assert evaluate_quality_gate_output(None, cfg)["passed"] is False
+
+
+def test_quality_gate_prompt_does_not_truncate_long_hard_problems() -> None:
+    long_stmt = "Detailed spec " * 300 + "END_OF_SPEC_MARKER"
+    long_sol = "def solve(x):\n" + "    # detail\n" * 300 + "    return x  # END_OF_SOL_MARKER\n"
+    long_tests = "\n".join(f"assert solve({i}) == {i}" for i in range(150)) + "\n# END_OF_TESTS_MARKER"
+    rec = SynthesisRecord(
+        slot_id="synth_long",
+        problem_statement=long_stmt,
+        entry_point="solve",
+        reference_solution=long_sol,
+        unit_tests=long_tests,
+    )
+    prompt = build_quality_gate_prompt(rec)
+    assert "END_OF_SPEC_MARKER" in prompt
+    assert "END_OF_SOL_MARKER" in prompt
+    assert "END_OF_TESTS_MARKER" in prompt

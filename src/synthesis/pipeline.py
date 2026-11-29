@@ -216,7 +216,12 @@ async def run_synthesis_pipeline(
             raise RuntimeError("Please set LLM_API_KEY, DEEPSEEK_API_KEY, or OPENAI_API_KEY.")
         api_base_url = os.getenv("LLM_API_BASE_URL") or os.getenv("OPENAI_BASE_URL") or llm_cfg["api_base_url"]
         api_model = os.getenv("LLM_API_MODEL") or llm_cfg["api_model"]
-        backend: LLMBackend = OpenAICompatibleBackend(api_key=api_key, base_url=api_base_url, model=api_model)
+        backend: LLMBackend = OpenAICompatibleBackend(
+            api_key=api_key,
+            base_url=api_base_url,
+            model=api_model,
+            timeout=float(llm_cfg.get("request_timeout_sec", 180.0)),
+        )
         encoder: TextEncoder = SentenceTransformerEncoder(cfg["embedding_model"])
         benchmarks = load_evalplus_benchmarks()
         stage1_embeddings = load_stage1_clean_embeddings(

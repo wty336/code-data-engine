@@ -33,7 +33,7 @@ class LLMBackend(Protocol):
 
 
 class OpenAICompatibleBackend:
-    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 60.0) -> None:
+    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 180.0) -> None:
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
         self._model = model
 
