@@ -240,6 +240,7 @@ async def run_synthesis_pipeline(
         backend=backend,
         concurrency=int(llm_cfg["concurrency"]),
         max_budget_rmb=float(llm_cfg["max_budget_rmb"]),
+        max_retries=int(llm_cfg.get("max_retries", 2)),
     )
 
     simula_slots = plan_simula_slots(

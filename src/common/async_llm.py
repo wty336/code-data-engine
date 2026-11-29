@@ -33,8 +33,9 @@ class LLMBackend(Protocol):
 
 
 class OpenAICompatibleBackend:
-    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 180.0) -> None:
-        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout)
+    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 120.0) -> None:
+        # Disable SDK-level retries so tenacity in AsyncBatchLLMRunner is the single retry authority
+        self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
         self._model = model
 
     async def complete(self, item_id: str, system_prompt: str, user_prompt: str, temperature: float) -> LLMResponse:
