@@ -33,9 +33,26 @@ from src.curation.quality_classifier import (
 from src.curation.report_writer import write_all_stage1_reports
 
 
+def _load_dotenv(env_path: Path = Path(".env")) -> None:
+    if not env_path.exists():
+        return
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key and val:
+            os.environ.setdefault(key, val)
+
+
 def main() -> None:
+    _load_dotenv()
     parser = argparse.ArgumentParser(description="Run Stage 1 Code Corpus Curation Pipeline")
     parser.add_argument("--config", type=Path, default=Path("configs/curation.yaml"))
+    parser.add_argument("--work-dir", type=Path, default=None, help="Override work_dir from config (useful for smoke runs)")
+    parser.add_argument("--report-dir", type=Path, default=None, help="Override report_dir from config (useful for smoke runs)")
     parser.add_argument("--limit-per-source", type=int, default=None)
     parser.add_argument("--force-reload", action="store_true")
     parser.add_argument("--offline-fixture", type=Path, default=None)
@@ -45,8 +62,8 @@ def main() -> None:
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     seed = int(cfg["seed"])
     set_seed(seed)
-    work_dir = Path(cfg["work_dir"])
-    report_dir = Path(cfg["report_dir"])
+    work_dir = args.work_dir if args.work_dir is not None else Path(cfg["work_dir"])
+    report_dir = args.report_dir if args.report_dir is not None else Path(cfg["report_dir"])
     timer = StageTimer()
 
     sources = cfg["sources"]
