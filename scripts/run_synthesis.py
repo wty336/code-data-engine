@@ -2,12 +2,32 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
 
 from src.synthesis.pipeline import run_synthesis_pipeline
+
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+@contextmanager
+def _prevent_windows_sleep() -> Iterator[None]:
+    """Allow display off while preventing Windows from entering sleep/standby during long runs."""
+    if sys.platform != "win32":
+        yield
+        return
+    try:
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+        yield
+    finally:
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
 
 
 def _load_dotenv(env_path: Path = Path(".env")) -> None:
@@ -55,15 +75,16 @@ def main() -> None:
     if args.pilot is None and args.num_slots is None and not args.full:
         raise SystemExit("Please specify --pilot <N>, --full, or --num-slots <N>.")
 
-    asyncio.run(
-        run_synthesis_pipeline(
-            cfg=cfg,
-            pilot_slots=args.pilot,
-            num_slots_override=args.num_slots,
-            naive_slots_override=args.naive_slots,
-            min_kept_override=args.min_kept,
+    with _prevent_windows_sleep():
+        asyncio.run(
+            run_synthesis_pipeline(
+                cfg=cfg,
+                pilot_slots=args.pilot,
+                num_slots_override=args.num_slots,
+                naive_slots_override=args.naive_slots,
+                min_kept_override=args.min_kept,
+            )
         )
-    )
 
 
 if __name__ == "__main__":
