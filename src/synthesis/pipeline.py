@@ -356,6 +356,7 @@ async def run_synthesis_pipeline(
     write_jsonl(all_path, [r.model_dump() for r in simula_all])
 
     all_usage = {**simula_usage, **naive_usage}
+    reasoning_profile = {st: str(llm_cfg.get(f"{st}_reasoning_effort") or "default") for st in ("call1", "call2", "repair", "gate")}
     report_path = write_synthesis_ablation_report(
         report_path=report_dir / "synthesis_ablation.md",
         simula_all=simula_all,
@@ -367,6 +368,7 @@ async def run_synthesis_pipeline(
         naive_matched_pre_div=naive_matched_pre_div,
         pilot_mode=pilot_mode,
         target_final_samples=int(plan_cfg["target_final_samples"]),
+        reasoning_profile=reasoning_profile,
         llm_usage=all_usage,
         runtime_records=timer.records,
     )

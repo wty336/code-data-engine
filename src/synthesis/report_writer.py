@@ -47,6 +47,7 @@ def write_synthesis_ablation_report(
     naive_matched_pre_div: float,
     pilot_mode: bool,
     target_final_samples: int,
+    reasoning_profile: dict[str, str] | None = None,
     llm_usage: dict[str, Any] | None = None,
     runtime_records: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
@@ -58,10 +59,15 @@ def write_synthesis_ablation_report(
     s_dup_rate = (simula_post.stats["internal_dedup_dropped"] / simula_post.stats["input_count"]) if simula_post.stats["input_count"] else 0.0
     n_dup_rate = (naive_post.stats["internal_dedup_dropped"] / naive_post.stats["input_count"]) if naive_post.stats["input_count"] else 0.0
     rec_slots = compute_recommended_slots(target_final_samples, s_ret)
+    profile_str = (
+        " | 推理路由：" + ", ".join(f"`{k}={v}`" for k, v in reasoning_profile.items())
+        if reasoning_profile
+        else ""
+    )
 
     lines = [
         "# Stage 2 可验证代码合成消融与审计报告\n",
-        f"> 模式：`{'Pilot 标定模式' if pilot_mode else '全量合成模式'}` | 机制：盲写解耦双阶段生成 + 物理锁死单测自愈 (`tests_locked=True`) + CuratorKIT Fail-Closed 门控。\n",
+        f"> 模式：`{'Pilot 标定模式' if pilot_mode else '全量合成模式'}` | 机制：盲写解耦双阶段生成 + 物理锁死单测自愈 (`tests_locked=True`) + CuratorKIT Fail-Closed 门控{profile_str}。\n",
         "## 1. 端到端合成漏斗与 Simula vs Naive 同口径消融\n",
         "| 指标 | Simula + 盲写解耦 | Naive Prompt Baseline |",
         "| :--- | ---: | ---: |",
