@@ -28,6 +28,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run Stage 2 Verifiable Code Synthesis Engine")
     parser.add_argument("--config", type=Path, default=Path("configs/synthesis.yaml"))
     parser.add_argument("--pilot", type=int, default=None, help="Run Pilot retention calibration with N slots (e.g. --pilot 100)")
+    parser.add_argument("--full", action="store_true", help="Run full synthesis using planning.full_slots from config")
     parser.add_argument("--num-slots", type=int, default=None, help="Full-run Simula slot count calibrated from Pilot")
     parser.add_argument("--naive-slots", type=int, default=None, help="Override Naive baseline slot count")
     parser.add_argument("--work-dir", type=Path, default=None, help="Override work_dir from config")
@@ -37,7 +38,7 @@ def main() -> None:
         "--reasoning-effort",
         type=str,
         default=None,
-        help="Override reasoning_effort for all stages (e.g. 'none' to disable thinking)",
+        help="Override reasoning_effort for all stages (e.g. 'none' to disable thinking, 'default'/'null' for model default)",
     )
     args = parser.parse_args()
 
@@ -47,11 +48,12 @@ def main() -> None:
     if args.report_dir is not None:
         cfg["report_dir"] = str(args.report_dir)
     if args.reasoning_effort is not None:
+        norm_effort = None if args.reasoning_effort.strip().lower() in {"default", "null", "auto", ""} else args.reasoning_effort.strip()
         for st in ("call1", "call2", "repair", "gate"):
-            cfg["llm"][f"{st}_reasoning_effort"] = args.reasoning_effort
+            cfg["llm"][f"{st}_reasoning_effort"] = norm_effort
 
-    if args.pilot is None and args.num_slots is None:
-        raise SystemExit("Please specify either --pilot <N> (recommended first) or --num-slots <N>.")
+    if args.pilot is None and args.num_slots is None and not args.full:
+        raise SystemExit("Please specify --pilot <N>, --full, or --num-slots <N>.")
 
     asyncio.run(
         run_synthesis_pipeline(

@@ -208,7 +208,7 @@ async def run_synthesis_pipeline(
 
     plan_cfg = cfg["planning"]
     pilot_mode = pilot_slots is not None
-    n_simula = int(pilot_slots) if pilot_mode else int(num_slots_override or plan_cfg["pilot_slots"])
+    n_simula = int(pilot_slots) if pilot_mode else int(num_slots_override or plan_cfg.get("full_slots", plan_cfg["pilot_slots"]))
     n_naive = (
         int(naive_slots_override)
         if naive_slots_override is not None
