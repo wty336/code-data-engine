@@ -1,0 +1,45 @@
+seed: 42
+work_dir: "data/synthesized"
+report_dir: "reports"
+stage1_clean_pool: "data/curated/real_clean_pool.parquet"
+stage1_embeddings_cache: "data/curated/embeddings.npz"
+embedding_model: "BAAI/bge-small-en-v1.5"
+
+llm:
+  api_base_url: "https://litellm.infox-med.com"
+  api_model: "dfmodel"
+  concurrency: 20
+  max_budget_rmb: 120.0
+  generation_temperature: 0.7
+  repair_temperature: 0.2
+  gate_temperature: 0.0
+
+planning:
+  pilot_slots: 100
+  target_final_samples: 2200
+  min_kept_after_synthesis: 2000
+  sft_split_size: 1000
+  naive_baseline_slots: 300
+  cross_branch_mix_ratio: 0.40
+  difficulty_weights:
+    easy: 0.10
+    medium: 0.45
+    hard: 0.45
+
+ast_audit:
+  min_assert_count: 5
+
+sandbox:
+  timeout_sec: 10.0
+  max_output_bytes: 4096
+  max_workers: 8
+
+quality_gate:
+  min_dim_score: 3
+  min_total_score: 15
+
+postprocess:
+  internal_semantic_threshold: 0.90
+  cross_pool_semantic_threshold: 0.90
+  decontam_ngram_n: 10
+  decontam_semantic_threshold: 0.85
