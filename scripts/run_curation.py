@@ -105,13 +105,15 @@ def main() -> None:
 
     with timer.track("4_distill_classifier"):
         clf_cfg = cfg["classifier"]
-        api_key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY", "")
+        api_key = os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY", "")
         if not api_key:
-            raise RuntimeError("Please set DEEPSEEK_API_KEY or OPENAI_API_KEY for teacher quality labeling.")
+            raise RuntimeError("Please set LLM_API_KEY, DEEPSEEK_API_KEY, or OPENAI_API_KEY for teacher quality labeling.")
+        api_base_url = os.getenv("LLM_API_BASE_URL") or os.getenv("OPENAI_BASE_URL") or clf_cfg["api_base_url"]
+        api_model = os.getenv("LLM_API_MODEL") or clf_cfg["api_model"]
         teacher_pool = stratified_sample_by_source(dedup_res.kept, int(clf_cfg["teacher_sample_size"]), seed=seed)
         teacher_items = [{"id": s.id, "user_prompt": f"Instruction:\n{s.instruction[:1200]}\n\nCode:\n{s.extracted_code[:1800]}"} for s in teacher_pool]
         teacher_out = work_dir / "teacher_quality_labels.jsonl"
-        backend = OpenAICompatibleBackend(api_key=api_key, base_url=clf_cfg["api_base_url"], model=clf_cfg["api_model"])
+        backend = OpenAICompatibleBackend(api_key=api_key, base_url=api_base_url, model=api_model)
         runner = AsyncBatchLLMRunner(
             backend=backend,
             concurrency=int(clf_cfg["concurrency"]),

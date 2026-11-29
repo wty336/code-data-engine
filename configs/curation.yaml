@@ -49,8 +49,8 @@ dedup:
 
 classifier:
   teacher_sample_size: 2000
-  api_base_url: "https://api.deepseek.com/v1"
-  api_model: "deepseek-chat"
+  api_base_url: "https://litellm.infox-med.com"
+  api_model: "dfmodel"
   concurrency: 20
   max_budget_rmb: 10.0
   min_predicted_score: 2.5
