@@ -1,0 +1,59 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+from pathlib import Path
+
+import yaml
+
+from src.synthesis.pipeline import run_synthesis_pipeline
+
+
+def _load_dotenv(env_path: Path = Path(".env")) -> None:
+    if not env_path.exists():
+        return
+    for raw in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip().strip('"').strip("'")
+        if key and val:
+            os.environ.setdefault(key, val)
+
+
+def main() -> None:
+    _load_dotenv()
+    parser = argparse.ArgumentParser(description="Run Stage 2 Verifiable Code Synthesis Engine")
+    parser.add_argument("--config", type=Path, default=Path("configs/synthesis.yaml"))
+    parser.add_argument("--pilot", type=int, default=None, help="Run Pilot retention calibration with N slots (e.g. --pilot 100)")
+    parser.add_argument("--num-slots", type=int, default=None, help="Full-run Simula slot count calibrated from Pilot")
+    parser.add_argument("--naive-slots", type=int, default=None, help="Override Naive baseline slot count")
+    parser.add_argument("--work-dir", type=Path, default=None, help="Override work_dir from config")
+    parser.add_argument("--report-dir", type=Path, default=None, help="Override report_dir from config")
+    parser.add_argument("--min-kept", type=int, default=None, help="Override hard minimum output assertion")
+    args = parser.parse_args()
+
+    cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    if args.work_dir is not None:
+        cfg["work_dir"] = str(args.work_dir)
+    if args.report_dir is not None:
+        cfg["report_dir"] = str(args.report_dir)
+
+    if args.pilot is None and args.num_slots is None:
+        raise SystemExit("Please specify either --pilot <N> (recommended first) or --num-slots <N>.")
+
+    asyncio.run(
+        run_synthesis_pipeline(
+            cfg=cfg,
+            pilot_slots=args.pilot,
+            num_slots_override=args.num_slots,
+            naive_slots_override=args.naive_slots,
+            min_kept_override=args.min_kept,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
