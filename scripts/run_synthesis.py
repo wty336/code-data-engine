@@ -33,6 +33,12 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, default=None, help="Override work_dir from config")
     parser.add_argument("--report-dir", type=Path, default=None, help="Override report_dir from config")
     parser.add_argument("--min-kept", type=int, default=None, help="Override hard minimum output assertion")
+    parser.add_argument(
+        "--reasoning-effort",
+        type=str,
+        default=None,
+        help="Override reasoning_effort for all stages (e.g. 'none' to disable thinking)",
+    )
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
@@ -40,6 +46,9 @@ def main() -> None:
         cfg["work_dir"] = str(args.work_dir)
     if args.report_dir is not None:
         cfg["report_dir"] = str(args.report_dir)
+    if args.reasoning_effort is not None:
+        for st in ("call1", "call2", "repair", "gate"):
+            cfg["llm"][f"{st}_reasoning_effort"] = args.reasoning_effort
 
     if args.pilot is None and args.num_slots is None:
         raise SystemExit("Please specify either --pilot <N> (recommended first) or --num-slots <N>.")

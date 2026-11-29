@@ -33,20 +33,31 @@ class LLMBackend(Protocol):
 
 
 class OpenAICompatibleBackend:
-    def __init__(self, api_key: str, base_url: str, model: str, timeout: float = 120.0) -> None:
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str,
+        model: str,
+        timeout: float = 120.0,
+        reasoning_effort: str | None = None,
+    ) -> None:
         # Disable SDK-level retries so tenacity in AsyncBatchLLMRunner is the single retry authority
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url, timeout=timeout, max_retries=0)
         self._model = model
+        self._reasoning_effort = reasoning_effort
 
     async def complete(self, item_id: str, system_prompt: str, user_prompt: str, temperature: float) -> LLMResponse:
-        resp = await self._client.chat.completions.create(
-            model=self._model,
-            temperature=temperature,
-            messages=[
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "temperature": temperature,
+            "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-        )
+        }
+        if self._reasoning_effort is not None:
+            kwargs["reasoning_effort"] = self._reasoning_effort
+        resp = await self._client.chat.completions.create(**kwargs)
         msg = resp.choices[0].message.content or ""
         usage = resp.usage
         return LLMResponse(
@@ -90,7 +101,9 @@ class AsyncBatchLLMRunner:
         prompt_key: str = "user_prompt",
         temperature: float = 0.0,
         show_progress: bool = False,
+        backend: LLMBackend | None = None,
     ) -> dict[str, Any]:
+        active_backend = backend or self.backend
         if self._budget_tripped:
             cumulative_rmb = self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens)
             raise BudgetExceededError(
@@ -122,7 +135,7 @@ class AsyncBatchLLMRunner:
                         reraise=True,
                     ):
                         with attempt:
-                            res = await self.backend.complete(item_id, system_prompt, str(item[prompt_key]), temperature)
+                            res = await active_backend.complete(item_id, system_prompt, str(item[prompt_key]), temperature)
                 except Exception as exc:  # noqa: BLE001
                     async with write_lock:
                         failed += 1

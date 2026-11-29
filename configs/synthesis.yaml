@@ -15,6 +15,11 @@ llm:
   generation_temperature: 0.7
   repair_temperature: 0.2
   gate_temperature: 0.0
+  # Optional per-stage reasoning_effort override (e.g. "none" to disable thinking on dfmodel, or null for model default)
+  call1_reasoning_effort: null
+  call2_reasoning_effort: null
+  repair_reasoning_effort: null
+  gate_reasoning_effort: null
 
 planning:
   pilot_slots: 100

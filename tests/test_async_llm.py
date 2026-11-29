@@ -78,4 +78,5 @@ async def test_async_runner_cumulative_budget_across_batches(tmp_path: Path) -> 
             output_path=tmp_path / "b2.jsonl",
             system_prompt="sys",
             id_key="id",
+            backend=FlakyMockBackend(),
         )

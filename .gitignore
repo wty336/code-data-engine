@@ -14,8 +14,8 @@ data/curated_smoke/
 reports_smoke/
 data/synthesized/*.jsonl
 data/synthesized/*.npz
-data/synth_pilot/
-reports_pilot/
+data/synth_pilot*/
+reports_pilot*/
 data/formatted/*.jsonl
 checkpoints/
 outputs/

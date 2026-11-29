@@ -70,6 +70,7 @@ async def _run_slot_group(
     work_dir: Path,
     cfg: dict[str, Any],
     runner: AsyncBatchLLMRunner,
+    stage_backends: dict[str, LLMBackend] | None = None,
     show_progress: bool = True,
 ) -> tuple[list[SynthesisRecord], dict[str, Any]]:
     llm_cfg = cfg["llm"]
@@ -77,6 +78,7 @@ async def _run_slot_group(
     min_asserts = int(cfg["ast_audit"]["min_assert_count"])
     gate_cfg = GateConfig(**cfg["quality_gate"])
     usage: dict[str, Any] = {}
+    backends = stage_backends or {}
 
     # Call 1: Problem statement + unit tests
     c1_out = work_dir / f"{group_name}_call1_problem_tests.jsonl"
@@ -88,6 +90,7 @@ async def _run_slot_group(
         id_key="slot_id",
         temperature=float(llm_cfg["generation_temperature"]),
         show_progress=show_progress,
+        backend=backends.get("call1"),
     )
     c1_map = {str(r["slot_id"]): parse_problem_and_tests(r.get("raw_output")) for r in read_jsonl(c1_out) if r.get("error") is None}
 
@@ -119,6 +122,7 @@ async def _run_slot_group(
         id_key="slot_id",
         temperature=float(llm_cfg["generation_temperature"]),
         show_progress=show_progress,
+        backend=backends.get("call2"),
     )
     c2_map = {str(r["slot_id"]): parse_blind_solution_response(r.get("raw_output")) for r in read_jsonl(c2_out) if r.get("error") is None}
 
@@ -154,6 +158,7 @@ async def _run_slot_group(
             id_key="slot_id",
             temperature=float(llm_cfg["repair_temperature"]),
             show_progress=show_progress,
+            backend=backends.get("repair"),
         )
         rep_map = {str(r["slot_id"]): r.get("raw_output") for r in read_jsonl(rep_out) if r.get("error") is None}
         for rec in failed_r0:
@@ -177,6 +182,7 @@ async def _run_slot_group(
             id_key="slot_id",
             temperature=float(llm_cfg["gate_temperature"]),
             show_progress=show_progress,
+            backend=backends.get("gate"),
         )
         gate_map = {str(r["slot_id"]): r.get("raw_output") for r in read_jsonl(gate_out) if r.get("error") is None}
         for rec in exec_passed:
@@ -210,18 +216,29 @@ async def run_synthesis_pipeline(
     )
 
     llm_cfg = cfg["llm"]
+    stage_backends: dict[str, LLMBackend] = {}
     if deps is None:
         api_key = os.getenv("LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY", "")
         if not api_key:
             raise RuntimeError("Please set LLM_API_KEY, DEEPSEEK_API_KEY, or OPENAI_API_KEY.")
         api_base_url = os.getenv("LLM_API_BASE_URL") or os.getenv("OPENAI_BASE_URL") or llm_cfg["api_base_url"]
         api_model = os.getenv("LLM_API_MODEL") or llm_cfg["api_model"]
+        req_timeout = float(llm_cfg.get("request_timeout_sec", 120.0))
         backend: LLMBackend = OpenAICompatibleBackend(
             api_key=api_key,
             base_url=api_base_url,
             model=api_model,
-            timeout=float(llm_cfg.get("request_timeout_sec", 180.0)),
+            timeout=req_timeout,
         )
+        for st in ("call1", "call2", "repair", "gate"):
+            effort = llm_cfg.get(f"{st}_reasoning_effort")
+            stage_backends[st] = OpenAICompatibleBackend(
+                api_key=api_key,
+                base_url=api_base_url,
+                model=api_model,
+                timeout=req_timeout,
+                reasoning_effort=str(effort) if effort else None,
+            )
         encoder: TextEncoder = SentenceTransformerEncoder(cfg["embedding_model"])
         benchmarks = load_evalplus_benchmarks()
         stage1_embeddings = load_stage1_clean_embeddings(
@@ -253,11 +270,27 @@ async def run_synthesis_pipeline(
 
     print(f"[Stage 2 - 1/3] Running Simula blind-decoupled synthesis ({n_simula} slots, pilot={pilot_mode}) ...", flush=True)
     with timer.track("1_simula_synthesis"):
-        simula_all, simula_usage = await _run_slot_group(simula_slots, "simula", work_dir, cfg, runner, show_progress=show_progress)
+        simula_all, simula_usage = await _run_slot_group(
+            simula_slots,
+            "simula",
+            work_dir,
+            cfg,
+            runner,
+            stage_backends=stage_backends,
+            show_progress=show_progress,
+        )
 
     print(f"[Stage 2 - 2/3] Running Naive Prompt baseline ({n_naive} slots) ...", flush=True)
     with timer.track("2_naive_baseline"):
-        naive_all, naive_usage = await _run_slot_group(naive_slots, "naive", work_dir, cfg, runner, show_progress=show_progress)
+        naive_all, naive_usage = await _run_slot_group(
+            naive_slots,
+            "naive",
+            work_dir,
+            cfg,
+            runner,
+            stage_backends=stage_backends,
+            show_progress=show_progress,
+        )
 
     simula_gated = [r for r in simula_all if r.quality_gate.get("passed")]
     naive_gated = [r for r in naive_all if r.quality_gate.get("passed")]
