@@ -16,14 +16,14 @@ sources:
   - name: "evol_instruct_code"
     hf_path: "nickrosh/Evol-Instruct-Code-80k-v1"
     split: "train"
-    sample_size: 60000
+    sample_size: 20000
     instruction_col: "instruction"
     input_col: null
     output_col: "output"
   - name: "magicoder_oss"
     hf_path: "ise-uiuc/Magicoder-OSS-Instruct-75K"
     split: "train"
-    sample_size: 60000
+    sample_size: 20000
     instruction_col: "problem"
     input_col: null
     output_col: "solution"
@@ -52,7 +52,7 @@ classifier:
   api_base_url: "https://litellm.infox-med.com"
   api_model: "dfmodel"
   concurrency: 20
-  max_budget_rmb: 10.0
+  max_budget_rmb: 25.0
   min_predicted_score: 2.5
   drop_bottom_quantile: 0.30
   cv_folds: 5

@@ -135,7 +135,9 @@ def main() -> None:
             concurrency=int(clf_cfg["concurrency"]),
             max_budget_rmb=float(clf_cfg["max_budget_rmb"]),
         )
-        llm_stats = asyncio.run(runner.run_batch(teacher_items, output_path=teacher_out, system_prompt=TEACHER_SYSTEM_PROMPT, id_key="id"))
+        llm_stats = asyncio.run(
+            runner.run_batch(teacher_items, output_path=teacher_out, system_prompt=TEACHER_SYSTEM_PROMPT, id_key="id", show_progress=True)
+        )
         print(f"[Stage 4/5] Teacher LLM stats: {llm_stats}", flush=True)
 
         teacher_scores = {str(r["id"]): sc for r in read_jsonl(teacher_out) if (sc := parse_teacher_score(r.get("raw_output"))) is not None}

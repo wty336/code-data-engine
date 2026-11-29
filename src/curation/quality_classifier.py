@@ -10,11 +10,14 @@ from typing import Any
 
 import numpy as np
 from scipy.stats import spearmanr
+from sklearn.decomposition import TruncatedSVD
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import f1_score, mean_absolute_error
 from sklearn.model_selection import KFold
 
 from src.common.schemas import CodeSample
+from src.curation.cleaning_funnel import effective_code_lines
 
 TEACHER_SYSTEM_PROMPT = (
     "You are a strict LLM post-training code data curator. "
@@ -31,6 +34,8 @@ class ClassifierConfig:
     drop_bottom_quantile: float = 0.30
     cv_folds: int = 5
     high_quality_cutoff: float = 3.0
+    tfidf_max_features: int = 3000
+    tfidf_svd_components: int = 24
 
 
 @dataclass
@@ -96,18 +101,123 @@ def extract_ast_features(code: str) -> np.ndarray:
     return np.asarray([np.log1p(n_nodes), np.log1p(n_branches), float(n_funcs), comment_ratio, np.log1p(n_lines)], dtype=np.float32)
 
 
+def extract_code_quality_features(sample: CodeSample) -> np.ndarray:
+    """Extract 19 source-agnostic code & response structural quality features."""
+    code = sample.extracted_code
+    lines = code.splitlines()
+    n_lines = max(len(lines), 1)
+    eff_lines = effective_code_lines(code)
+    comment_ratio = sum(1 for ln in lines if ln.strip().startswith("#")) / n_lines
+    avg_line_len = float(np.mean([len(ln) for ln in lines])) if lines else 0.0
+    expl_len = max(0, len(sample.response) - len(code))
+    code_ratio = len(code) / max(len(sample.response), 1)
+
+    try:
+        tree = ast.parse(code)
+        nodes = list(ast.walk(tree))
+        n_nodes = len(nodes)
+        n_branches = sum(1 for n in nodes if isinstance(n, (ast.If, ast.For, ast.While, ast.Try, ast.With)))
+        n_funcs = sum(1 for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))
+        n_classes = sum(1 for n in nodes if isinstance(n, ast.ClassDef))
+        n_imports = sum(1 for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)))
+        n_try_raise = sum(1 for n in nodes if isinstance(n, (ast.Try, ast.Raise)))
+        n_comp = sum(1 for n in nodes if isinstance(n, (ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)))
+        has_doc = float(
+            any(ast.get_docstring(n) for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)))
+        )
+        n_ann = sum(1 for n in nodes if isinstance(n, ast.arg) and n.annotation is not None) + sum(
+            1 for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.returns is not None
+        )
+    except SyntaxError:
+        n_nodes = n_branches = n_funcs = n_classes = n_imports = n_try_raise = n_comp = n_ann = 0
+        has_doc = 0.0
+
+    return np.asarray(
+        [
+            np.log1p(n_nodes),
+            np.log1p(n_branches),
+            float(n_funcs),
+            float(n_classes),
+            float(n_imports),
+            float(n_try_raise),
+            float(n_comp),
+            has_doc,
+            np.log1p(n_ann),
+            comment_ratio,
+            np.log1p(n_lines),
+            np.log1p(eff_lines),
+            np.log1p(avg_line_len),
+            np.log1p(expl_len),
+            code_ratio,
+            np.log1p(sample.prompt_tokens),
+            np.log1p(sample.response_tokens),
+            np.log1p(len(sample.instruction)),
+            np.log1p(len(code)),
+        ],
+        dtype=np.float32,
+    )
+
+
 def build_feature_matrix(samples: list[CodeSample], embeddings: dict[str, np.ndarray]) -> np.ndarray:
     emb_mat = np.vstack([embeddings[s.id] for s in samples]).astype(np.float32)
-    ast_feats = np.vstack([extract_ast_features(s.extracted_code) for s in samples])
-    tok_feats = np.asarray([[np.log1p(s.prompt_tokens), np.log1p(s.response_tokens)] for s in samples], dtype=np.float32)
-    return np.hstack([emb_mat, ast_feats, tok_feats])
+    rich_feats = np.vstack([extract_code_quality_features(s) for s in samples]).astype(np.float32)
+    return np.hstack([emb_mat, rich_feats])
 
 
-def _fit_predict_backend(X_train: np.ndarray, y_train: np.ndarray, X_val: np.ndarray) -> np.ndarray:
+def _build_fold_tfidf_svd(
+    train_texts: list[str],
+    val_texts: list[str],
+    max_features: int,
+    n_components: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fit TF-IDF + TruncatedSVD strictly on train_texts to guarantee zero fold leakage."""
+    vec = TfidfVectorizer(max_features=max_features, ngram_range=(1, 2), sublinear_tf=True)
+    try:
+        tr_sp = vec.fit_transform(train_texts)
+        va_sp = vec.transform(val_texts)
+    except ValueError:
+        return np.zeros((len(train_texts), 0), dtype=np.float32), np.zeros((len(val_texts), 0), dtype=np.float32)
+
+    max_k = min(n_components, tr_sp.shape[0] - 1, tr_sp.shape[1] - 1)
+    if max_k < 2:
+        return np.zeros((len(train_texts), 0), dtype=np.float32), np.zeros((len(val_texts), 0), dtype=np.float32)
+
+    svd = TruncatedSVD(n_components=max_k, random_state=42)
+    tr_dense = svd.fit_transform(tr_sp).astype(np.float32)
+    va_dense = svd.transform(va_sp).astype(np.float32)
+    return tr_dense, va_dense
+
+
+def _fit_predict_backend(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_val: np.ndarray,
+    train_texts: list[str] | None = None,
+    val_texts: list[str] | None = None,
+    tfidf_max_features: int = 3000,
+    tfidf_svd_components: int = 24,
+) -> np.ndarray:
+    if train_texts is not None and val_texts is not None and len(y_train) >= 100:
+        tr_svd, va_svd = _build_fold_tfidf_svd(train_texts, val_texts, tfidf_max_features, tfidf_svd_components)
+        if tr_svd.shape[1] > 0:
+            X_train = np.hstack([X_train, tr_svd])
+            X_val = np.hstack([X_val, va_svd])
+
     if len(y_train) >= 100:
         import lightgbm as lgb
 
-        model = lgb.LGBMRegressor(n_estimators=150, learning_rate=0.05, num_leaves=31, random_state=42, verbose=-1)
+        model = lgb.LGBMRegressor(
+            n_estimators=150,
+            learning_rate=0.03,
+            num_leaves=15,
+            min_child_samples=20,
+            colsample_bytree=0.25,
+            subsample=0.8,
+            reg_alpha=1.0,
+            reg_lambda=5.0,
+            random_state=42,
+            verbose=-1,
+        )
         model.fit(X_train, y_train)
         return np.clip(model.predict(X_val), 0.0, 5.0)
     model = Ridge(alpha=1.0)
@@ -122,16 +232,26 @@ def train_and_filter_quality(
     config: ClassifierConfig,
 ) -> ClassifierFilterResult:
     X_all = build_feature_matrix(samples, embeddings)
+    texts_all = [f"{s.instruction}\n{s.extracted_code}" for s in samples]
     labeled_idx = [i for i, s in enumerate(samples) if s.id in teacher_scores]
     unlabeled_idx = [i for i, s in enumerate(samples) if s.id not in teacher_scores]
 
     X_lab = X_all[labeled_idx]
+    texts_lab = [texts_all[i] for i in labeled_idx]
     y_lab = np.asarray([teacher_scores[samples[i].id] for i in labeled_idx], dtype=np.float32)
 
     kf = KFold(n_splits=min(config.cv_folds, len(labeled_idx)), shuffle=True, random_state=42)
     oof_preds = np.zeros_like(y_lab)
     for tr_idx, va_idx in kf.split(X_lab):
-        oof_preds[va_idx] = _fit_predict_backend(X_lab[tr_idx], y_lab[tr_idx], X_lab[va_idx])
+        oof_preds[va_idx] = _fit_predict_backend(
+            X_lab[tr_idx],
+            y_lab[tr_idx],
+            X_lab[va_idx],
+            train_texts=[texts_lab[i] for i in tr_idx],
+            val_texts=[texts_lab[i] for i in va_idx],
+            tfidf_max_features=config.tfidf_max_features,
+            tfidf_svd_components=config.tfidf_svd_components,
+        )
 
     rho, _ = spearmanr(y_lab, oof_preds)
     mae = float(mean_absolute_error(y_lab, oof_preds))
@@ -144,7 +264,15 @@ def train_and_filter_quality(
         samples[global_i].meta["quality_score_source"] = "oof"
 
     if unlabeled_idx:
-        unlab_preds = _fit_predict_backend(X_lab, y_lab, X_all[unlabeled_idx])
+        unlab_preds = _fit_predict_backend(
+            X_lab,
+            y_lab,
+            X_all[unlabeled_idx],
+            train_texts=texts_lab,
+            val_texts=[texts_all[i] for i in unlabeled_idx],
+            tfidf_max_features=config.tfidf_max_features,
+            tfidf_svd_components=config.tfidf_svd_components,
+        )
         for local_i, global_i in enumerate(unlabeled_idx):
             all_preds[global_i] = unlab_preds[local_i]
             samples[global_i].meta["quality_score_source"] = "full_fit"
@@ -163,7 +291,7 @@ def train_and_filter_quality(
     cv_metrics = {
         "labeled_count": len(labeled_idx),
         "unlabeled_count": len(unlabeled_idx),
-        "backend": "LightGBM" if len(labeled_idx) >= 100 else "Ridge",
+        "backend": "LightGBM+TFIDF_SVD" if len(labeled_idx) >= 100 else "Ridge",
         "spearman": round(float(rho) if not np.isnan(rho) else 0.0, 4),
         "expected_real_spearman_range": "0.45~0.65 (discrete 0-5 teacher labels)",
         "mae": round(mae, 4),

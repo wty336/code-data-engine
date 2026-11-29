@@ -10,10 +10,14 @@ from src.common.schemas import CodeSample
 from src.common.token_utils import TokenCounter
 
 NON_PY_FENCE_RE = re.compile(
-    r"```(javascript|js|typescript|ts|cpp|c\+\+|c|java|go|rust|sql|html|css|bash|sh|php|ruby|swift|kotlin)\b",
+    r"```(javascript|js|jsx|typescript|ts|tsx|cpp|c\+\+|c#|csharp|cs|c|java|go|rust|sql|html|css|bash|sh|php|ruby|swift|kotlin|scala|perl|dart|matlab)\b",
     re.IGNORECASE,
 )
 PY_FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+NON_PY_BARE_SIGNALS_RE = re.compile(
+    r"(?:^\s*import\s+[^\n]+\s+from\s+['\"]|^\s*(?:using\s+System|namespace\s+\w+|public\s+class|private\s+\w+|function\s+\w+\s*\(|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=)|^\s*class\s+\w+[^{]*\{|console\.log\(|System\.out\.|Console\.WriteLine\()",
+    re.MULTILINE,
+)
 REFUSAL_PATTERNS = (
     "as an ai",
     "as a language model",
@@ -58,10 +62,15 @@ class CleaningResult:
 def extract_python_code(response: str) -> str | None:
     if NON_PY_FENCE_RE.search(response) and not re.search(r"```(?:python|py)\b", response, re.IGNORECASE):
         return None
+    explicit_py = re.findall(r"```(?:python|py)\s*\n(.*?)```", response, re.DOTALL | re.IGNORECASE)
+    explicit_py = [m.strip() for m in explicit_py if m.strip()]
+    if explicit_py:
+        return max(explicit_py, key=len)
     matches = [m.strip() for m in PY_FENCE_RE.findall(response) if m.strip()]
     if matches:
-        return max(matches, key=len)
-    if re.search(r"^\s*(def |class |import |from )", response, re.MULTILINE):
+        candidate = max(matches, key=len)
+        return None if NON_PY_BARE_SIGNALS_RE.search(candidate) else candidate
+    if re.search(r"^\s*(def |class |import |from )", response, re.MULTILINE) and not NON_PY_BARE_SIGNALS_RE.search(response):
         return response.strip()
     return None
 

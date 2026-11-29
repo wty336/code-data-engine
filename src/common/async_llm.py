@@ -12,6 +12,7 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
+from tqdm import tqdm
 
 from src.common.io import append_jsonl, load_completed_ids
 
@@ -84,11 +85,13 @@ class AsyncBatchLLMRunner:
         id_key: str = "id",
         prompt_key: str = "user_prompt",
         temperature: float = 0.0,
+        show_progress: bool = False,
     ) -> dict[str, Any]:
         done_ids = load_completed_ids(output_path, key=id_key)
         pending = [it for it in items if str(it[id_key]) not in done_ids]
         sem = asyncio.Semaphore(self.concurrency)
         write_lock = asyncio.Lock()
+        pbar = tqdm(total=len(pending), desc="LLM batch", disable=not show_progress)
 
         total_prompt = 0
         total_completion = 0
@@ -115,6 +118,7 @@ class AsyncBatchLLMRunner:
                     async with write_lock:
                         failed += 1
                         append_jsonl(output_path, {id_key: item_id, "error": str(exc), "raw_output": None})
+                        pbar.update(1)
                     return
 
                 async with write_lock:
@@ -131,10 +135,14 @@ class AsyncBatchLLMRunner:
                             "error": None,
                         },
                     )
+                    pbar.update(1)
                     if self.estimate_rmb(total_prompt, total_completion) > self.max_budget_rmb:
                         budget_tripped = True
 
-        await asyncio.gather(*(_worker(it) for it in pending))
+        try:
+            await asyncio.gather(*(_worker(it) for it in pending))
+        finally:
+            pbar.close()
         cost_rmb = self.estimate_rmb(total_prompt, total_completion)
         if budget_tripped:
             raise BudgetExceededError(f"Budget cap {self.max_budget_rmb} RMB exceeded (actual: {cost_rmb:.4f} RMB)")

@@ -6,6 +6,7 @@ from src.common.schemas import CodeSample
 from src.curation.quality_classifier import (
     ClassifierConfig,
     extract_ast_features,
+    extract_code_quality_features,
     parse_teacher_score,
     stratified_sample_by_source,
     train_and_filter_quality,
@@ -27,6 +28,16 @@ def test_stratified_sample_covers_all_sources_proportionally() -> None:
 def test_no_in_sample_leakage_labeled_uses_oof_and_unlabeled_uses_full_fit() -> None:
     assert parse_teacher_score('{"score": 4, "reason": "ok"}') == 4.0
     assert extract_ast_features("def f(x):\n    return x\n").shape == (5,)
+    probe = CodeSample(
+        id="probe",
+        source="test",
+        instruction="Solve task",
+        response="Explanation\n```python\ndef f(x: int) -> int:\n    '''doc'''\n    return x\n```",
+        extracted_code="def f(x: int) -> int:\n    '''doc'''\n    return x\n",
+        prompt_tokens=10,
+        response_tokens=30,
+    )
+    assert extract_code_quality_features(probe).shape == (19,)
 
     rng = np.random.default_rng(42)
     samples, emb_map, teacher_scores = [], {}, {}
