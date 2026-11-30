@@ -40,9 +40,14 @@ def build_problem_test_prompt(slot: SynthesisSlot) -> str:
             "Output ONLY the required JSON object."
         )
     mix_clause = f"\n- Cross-branch engineering twist: `{slot.mix_tag}`" if slot.mix_tag else ""
+    domain_clause = (
+        f"\n- Application domain scenario: `{slot.domain_context}` (frame the problem naturally in this domain with realistic entities/inputs)"
+        if slot.domain_context
+        else ""
+    )
     return (
         f"Synthesize one original, self-contained Python coding task:\n"
-        f"- Taxonomy topic: `{slot.taxonomy_path}`{mix_clause}\n"
+        f"- Taxonomy topic: `{slot.taxonomy_path}`{domain_clause}{mix_clause}\n"
         f"- Target difficulty: `{slot.difficulty}`\n"
         f"- Requirements:\n"
         f"  1. Specify the exact function name (`entry_point`), typed parameters, return type, and deterministic edge-case return contract.\n"

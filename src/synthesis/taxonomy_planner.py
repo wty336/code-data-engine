@@ -40,6 +40,65 @@ TAXONOMY_TREE: dict[str, list[str]] = {
     ],
 }
 
+# Wave 2 orthogonal expansion: 3 new domains x 9 leaves (27 leaves disjoint from Wave 1)
+TAXONOMY_TREE_V2: dict[str, list[str]] = {
+    "numerical_scientific_geometry": [
+        "numerical_scientific_geometry/computational_geometry_convex_hull",
+        "numerical_scientific_geometry/sparse_matrix_linear_algebra",
+        "numerical_scientific_geometry/signal_smoothing_peak_detection",
+        "numerical_scientific_geometry/numerical_root_finding_integration",
+        "numerical_scientific_geometry/markov_chain_probability_transitions",
+        "numerical_scientific_geometry/modular_arithmetic_polynomials",
+        "numerical_scientific_geometry/grid_spatial_indexing_voronoi",
+        "numerical_scientific_geometry/timeseries_ewma_anomaly_detection",
+        "numerical_scientific_geometry/lossless_compression_huffman_lz77",
+    ],
+    "systems_compiler_simulation": [
+        "systems_compiler_simulation/mini_lexer_recursive_descent_parser",
+        "systems_compiler_simulation/stack_bytecode_vm_interpreter",
+        "systems_compiler_simulation/cron_schedule_next_fire_time",
+        "systems_compiler_simulation/buddy_slab_memory_allocator_sim",
+        "systems_compiler_simulation/discrete_event_queue_simulation",
+        "systems_compiler_simulation/dag_parallel_build_scheduler",
+        "systems_compiler_simulation/vcs_commit_dag_three_way_merge",
+        "systems_compiler_simulation/cidr_longest_prefix_route_table",
+        "systems_compiler_simulation/consistent_hashing_shard_ring",
+    ],
+    "domain_applied_algorithms": [
+        "domain_applied_algorithms/limit_order_book_matching_engine",
+        "domain_applied_algorithms/shift_rostering_constraint_checker",
+        "domain_applied_algorithms/rbac_abac_policy_evaluator",
+        "domain_applied_algorithms/dna_rna_sequence_motif_alignment",
+        "domain_applied_algorithms/spreadsheet_formula_dependency_eval",
+        "domain_applied_algorithms/grid_puzzle_board_rule_verifier",
+        "domain_applied_algorithms/bipartite_matching_max_flow",
+        "domain_applied_algorithms/ranking_fusion_rrf_ndcg_metrics",
+        "domain_applied_algorithms/double_entry_ledger_reconciliation",
+    ],
+}
+
+# 18 orthogonal application domain contexts injected in Wave 2 to break leaf semantic saturation
+DOMAIN_CONTEXTS: list[str] = [
+    "airline_flight_gate_operations",
+    "hospital_triage_ward_scheduling",
+    "smart_grid_energy_load_balancing",
+    "warehouse_robot_fleet_dispatch",
+    "ecommerce_fraud_risk_scoring",
+    "satellite_telemetry_packet_pipeline",
+    "genomics_sequencing_qc_pipeline",
+    "database_query_cost_optimizer",
+    "kubernetes_pod_placement_controller",
+    "autonomous_drone_geofence_routing",
+    "climate_sensor_mesh_calibration",
+    "digital_audio_beat_quantization",
+    "supply_chain_cold_storage_audit",
+    "multiplayer_game_matchmaking_elo",
+    "cdn_edge_cache_invalidation",
+    "library_catalog_citation_graph",
+    "transit_rail_timetable_signaling",
+    "insurance_claims_actuarial_batching",
+]
+
 CROSS_BRANCH_MIX_TAGS: list[str] = [
     "with_collections_counter",
     "with_heapq_tie_breaking",
@@ -63,10 +122,17 @@ class SynthesisSlot:
     taxonomy_path: str
     mix_tag: str | None
     difficulty: str
+    domain_context: str | None = None
 
 
-def all_taxonomy_leaves() -> list[str]:
-    return [leaf for sub in TAXONOMY_TREE.values() for leaf in sub]
+def all_taxonomy_leaves(version: str = "v1") -> list[str]:
+    if version == "v1":
+        return [leaf for sub in TAXONOMY_TREE.values() for leaf in sub]
+    if version == "v2":
+        return [leaf for sub in TAXONOMY_TREE_V2.values() for leaf in sub]
+    if version == "all":
+        return all_taxonomy_leaves("v1") + all_taxonomy_leaves("v2")
+    raise ValueError(f"Unsupported taxonomy version: {version}")
 
 
 def plan_simula_slots(
@@ -75,6 +141,7 @@ def plan_simula_slots(
     difficulty_weights: dict[str, float] | None = None,
     seed: int = 42,
     id_prefix: str = "synth",
+    taxonomy_version: str = "v1",
 ) -> list[SynthesisSlot]:
     if num_slots <= 0:
         return []
@@ -83,11 +150,18 @@ def plan_simula_slots(
     diff_probs = [float(weights[k]) for k in diff_labels]
 
     rng = random.Random(seed)
-    leaves = all_taxonomy_leaves()
+    leaves = all_taxonomy_leaves(taxonomy_version)
 
-    # Round-robin leaf assignment guarantees balanced coverage across all 27 leaves
+    # Round-robin leaf assignment guarantees balanced coverage across all leaves
     assigned_leaves = [leaves[i % len(leaves)] for i in range(num_slots)]
     rng.shuffle(assigned_leaves)
+
+    use_domain_contexts = taxonomy_version in {"v2", "all"}
+    assigned_domains: list[str | None] = [None] * num_slots
+    if use_domain_contexts:
+        # Pair each leaf with distinct domain contexts via shifted stride to maximize (leaf, domain) uniqueness
+        assigned_domains = [DOMAIN_CONTEXTS[(i + (i // len(leaves))) % len(DOMAIN_CONTEXTS)] for i in range(num_slots)]
+        rng.shuffle(assigned_domains)
 
     slots: list[SynthesisSlot] = []
     for idx, leaf in enumerate(assigned_leaves):
@@ -101,6 +175,7 @@ def plan_simula_slots(
                 taxonomy_path=leaf,
                 mix_tag=mix_tag,
                 difficulty=difficulty,
+                domain_context=assigned_domains[idx],
             )
         )
     return slots

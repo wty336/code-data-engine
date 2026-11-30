@@ -3,7 +3,10 @@ from __future__ import annotations
 from collections import Counter
 
 from src.synthesis.taxonomy_planner import (
+    DOMAIN_CONTEXTS,
     TAXONOMY_TREE,
+    TAXONOMY_TREE_V2,
+    all_taxonomy_leaves,
     compute_recommended_slots,
     plan_naive_slots,
     plan_simula_slots,
@@ -12,9 +15,23 @@ from src.synthesis.taxonomy_planner import (
 
 def test_taxonomy_tree_has_3_domains_and_27_leaves() -> None:
     assert len(TAXONOMY_TREE) == 3
-    leaves = [leaf for sub in TAXONOMY_TREE.values() for leaf in sub]
-    assert len(leaves) == 27
-    assert len(set(leaves)) == 27
+    leaves_v1 = all_taxonomy_leaves("v1")
+    leaves_v2 = all_taxonomy_leaves("v2")
+    assert len(leaves_v1) == 27 and len(set(leaves_v1)) == 27
+    assert len(TAXONOMY_TREE_V2) == 3
+    assert len(leaves_v2) == 27 and len(set(leaves_v2)) == 27
+    assert set(leaves_v1).isdisjoint(set(leaves_v2))
+    assert len(DOMAIN_CONTEXTS) == 18
+
+
+def test_wave2_planner_injects_orthogonal_leaves_and_domain_contexts() -> None:
+    slots = plan_simula_slots(num_slots=120, taxonomy_version="v2", id_prefix="synth_w2", seed=42)
+    assert len(slots) == 120
+    assert all(s.slot_id.startswith("synth_w2_") for s in slots)
+    assert all(s.domain_context is not None for s in slots)
+    assert len({s.taxonomy_path for s in slots}) == 27
+    assert len({s.domain_context for s in slots}) == 18
+    assert {s.taxonomy_path for s in slots}.isdisjoint(set(all_taxonomy_leaves("v1")))
 
 
 def test_simula_planner_mix_ratio_difficulty_and_reproducibility() -> None:

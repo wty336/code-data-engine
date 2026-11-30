@@ -54,6 +54,9 @@ def main() -> None:
     parser.add_argument("--work-dir", type=Path, default=None, help="Override work_dir from config")
     parser.add_argument("--report-dir", type=Path, default=None, help="Override report_dir from config")
     parser.add_argument("--min-kept", type=int, default=None, help="Override hard minimum output assertion")
+    parser.add_argument("--taxonomy-version", type=str, default="v1", choices=("v1", "v2", "all"), help="Taxonomy version (v1=Wave1 27 leaves, v2=Wave2 27 new leaves x 18 domains)")
+    parser.add_argument("--id-prefix", type=str, default="synth", help="Slot ID prefix (e.g. 'synth_w2' for Wave 2)")
+    parser.add_argument("--extra-dedup-embeddings", type=Path, action="append", default=None, help="Additional .npz embedding caches for cross-wave dedup")
     parser.add_argument(
         "--reasoning-effort",
         type=str,
@@ -83,6 +86,9 @@ def main() -> None:
                 num_slots_override=args.num_slots,
                 naive_slots_override=args.naive_slots,
                 min_kept_override=args.min_kept,
+                taxonomy_version=args.taxonomy_version,
+                id_prefix=args.id_prefix,
+                extra_dedup_embeddings_paths=args.extra_dedup_embeddings,
             )
         )
 

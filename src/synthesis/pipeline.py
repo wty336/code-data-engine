@@ -12,7 +12,7 @@ from src.common.async_llm import (
     LLMBackend,
     OpenAICompatibleBackend,
 )
-from src.common.io import read_jsonl, write_jsonl
+from src.common.io import load_embeddings_npz, read_jsonl, write_jsonl
 from src.common.repro import StageTimer, set_seed, write_manifest
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem, load_evalplus_benchmarks
@@ -198,6 +198,9 @@ async def run_synthesis_pipeline(
     naive_slots_override: int | None,
     min_kept_override: int | None,
     deps: SynthesisPipelineDeps | None = None,
+    taxonomy_version: str = "v1",
+    id_prefix: str = "synth",
+    extra_dedup_embeddings_paths: list[Path] | None = None,
 ) -> dict[str, Any]:
     seed = int(cfg["seed"])
     set_seed(seed)
@@ -245,6 +248,10 @@ async def run_synthesis_pipeline(
             clean_pool_path=Path(cfg["stage1_clean_pool"]),
             emb_cache_path=Path(cfg["stage1_embeddings_cache"]),
         )
+        for extra_path in extra_dedup_embeddings_paths or []:
+            if extra_path.exists():
+                for sid, vec in load_embeddings_npz(extra_path).items():
+                    stage1_embeddings[f"extra::{sid}"] = vec
         show_progress = True
     else:
         backend = deps.backend
@@ -265,6 +272,8 @@ async def run_synthesis_pipeline(
         mix_ratio=float(plan_cfg["cross_branch_mix_ratio"]),
         difficulty_weights=plan_cfg["difficulty_weights"],
         seed=seed,
+        id_prefix=id_prefix,
+        taxonomy_version=taxonomy_version,
     )
     naive_slots = plan_naive_slots(num_slots=n_naive, difficulty_weights=plan_cfg["difficulty_weights"], seed=seed)
 
@@ -348,10 +357,12 @@ async def run_synthesis_pipeline(
 
     sft_path = work_dir / "verifiable_sft.jsonl"
     rl_path = work_dir / "verifiable_rl_pool.jsonl"
+    kept_path = work_dir / "simula_kept_pool.jsonl"
     naive_path = work_dir / "naive_baseline.jsonl"
     all_path = work_dir / "simula_all_records.jsonl"
     write_jsonl(sft_path, [r.model_dump() for r in post_res.sft_records])
     write_jsonl(rl_path, [r.model_dump() for r in post_res.rl_records])
+    write_jsonl(kept_path, [r.model_dump() for r in post_res.kept])
     write_jsonl(naive_path, [r.model_dump() for r in naive_post.kept])
     write_jsonl(all_path, [r.model_dump() for r in simula_all])
 
