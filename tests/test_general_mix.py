@@ -24,6 +24,14 @@ def test_non_code_non_math_english_filter_rejects_code_math_and_non_english() ->
         "请帮我写一篇关于春天的散文。",
         "春天的风轻轻吹过田野，万物复苏。",
     )
+    assert not is_non_code_non_math_english(
+        "¿Para qué sirven las variables de código en la programación?",
+        "Las variables sirven para guardar y modificar datos en un programa.",
+    )
+    assert not is_non_code_non_math_english(
+        "Escribe un resumen corto sobre la historia del cine para estudiantes.",
+        "El cine evoluciono desde los hermanos Lumiere con nuevas tecnicas de narracion visual para el publico.",
+    )
 
 
 def test_general_mix_decontaminates_gsm8k_mmlu_10gram_and_samples_deterministically() -> None:

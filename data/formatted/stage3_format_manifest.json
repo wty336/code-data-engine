@@ -1,7 +1,7 @@
 {
   "stage": "stage3_format_and_sanity_check",
-  "timestamp_utc": "2026-11-30T14:30:34.192320+00:00",
-  "git_commit": "fcca51a",
+  "timestamp_utc": "2026-11-30T15:08:30.063856+00:00",
+  "git_commit": "3111c84",
   "config": {
     "seed": 42,
     "core_sft_seeds": [
@@ -36,7 +36,7 @@
       "cutoff_len": 3072,
       "effective_batch_size": 16,
       "target_epochs_for_budget": 3.0,
-      "unified_max_steps": 150,
+      "unified_max_steps": 61,
       "exp1_dirty_8k_code_size": 8000,
       "exp1_prime_code_size": 2000,
       "exp2a_clean_code_size": 2000,
@@ -53,7 +53,7 @@
       "num_samples_k": 8,
       "temperature": 0.8,
       "top_p": 0.95,
-      "max_new_tokens": 1024,
+      "max_new_tokens": 2048,
       "sandbox_timeout_sec": 3.0,
       "sandbox_max_workers": 8,
       "dpo_min_pass": 1,
@@ -81,6 +81,7 @@
           "easy",
           "medium"
         ],
+        "max_new_tokens": 2048,
         "sandbox_timeout_sec": 5.0
       },
       "lm_eval": {
@@ -92,7 +93,7 @@
   "outputs": {
     "general_350_clean": {
       "path": "data\\formatted\\general_350_clean.jsonl",
-      "sha256": "3ad9ae05fbe55ef55510a0dbe259d8f029600f8377976518be70eae3b1ee1d38"
+      "sha256": "2be378e77877f51aeb26d42afebe753307c9b1a3b2a9379a82a1e16fa5cbd52d"
     },
     "dataset_info": {
       "path": "data\\formatted\\dataset_info.json",
@@ -100,14 +101,19 @@
     },
     "sanity_report": {
       "path": "reports\\stage3_sanity_check.md",
-      "sha256": "0005459acc73d521f9fb21a904cd8d8f417c40f6eb6f8d27d486b5cbaddc5024"
+      "sha256": "cc509d234302d93b9ad0d7b01940d67bed13c7caa2d9fde5d03ac79ece2d1313"
     }
   },
   "metrics": {
     "general_mix": {
-      "cached": true,
+      "input_candidates": 6901,
+      "domain_or_lang_dropped": 5401,
+      "exact_dedup_dropped": 0,
+      "decontam_dropped": 0,
+      "clean_pool_available": 1500,
       "kept_count": 350,
-      "cache_path": "data\\formatted\\general_350_clean.jsonl"
+      "eval_reference_count": 3319,
+      "ngram_n": 10
     },
     "arms": {
       "exp1_dirty_8k": {
@@ -119,20 +125,20 @@
       "exp1_prime_dirty_2k": {
         "path": "data\\formatted\\exp1_prime_dirty_2k.jsonl",
         "count": 2350,
-        "total_tokens_approx": 990014,
-        "avg_tokens_approx": 421.3
+        "total_tokens_approx": 988247,
+        "avg_tokens_approx": 420.5
       },
       "exp2a_clean_2k": {
         "path": "data\\formatted\\exp2a_clean_2k.jsonl",
         "count": 2350,
-        "total_tokens_approx": 824639,
-        "avg_tokens_approx": 350.9
+        "total_tokens_approx": 822872,
+        "avg_tokens_approx": 350.2
       },
       "exp2b_mix_2k": {
         "path": "data\\formatted\\exp2b_mix_2k.jsonl",
         "count": 2350,
-        "total_tokens_approx": 1471471,
-        "avg_tokens_approx": 626.2
+        "total_tokens_approx": 1469704,
+        "avg_tokens_approx": 625.4
       }
     },
     "recommended_unified_max_steps": 61,
@@ -158,8 +164,8 @@
         "duplicate_bos_count": 0,
         "prompt_mask_rate": 1.0,
         "im_end_supervised_rate": 1.0,
-        "p50_tokens": 431.0,
-        "p95_tokens": 900.0,
+        "p50_tokens": 428.0,
+        "p95_tokens": 898.5,
         "p99_tokens": 1332.7,
         "max_tokens": 2268,
         "truncated_count": 0,
@@ -172,9 +178,9 @@
         "duplicate_bos_count": 0,
         "prompt_mask_rate": 1.0,
         "im_end_supervised_rate": 1.0,
-        "p50_tokens": 386.0,
-        "p95_tokens": 652.1,
-        "p99_tokens": 806.1,
+        "p50_tokens": 385.0,
+        "p95_tokens": 648.0,
+        "p99_tokens": 799.5,
         "max_tokens": 1305,
         "truncated_count": 0,
         "truncation_rate": 0.0
@@ -196,16 +202,16 @@
     ],
     "runtime": {
       "1_general_mix": {
-        "elapsed_sec": 0.034,
-        "peak_python_mb": 0.66
+        "elapsed_sec": 35.242,
+        "peak_python_mb": 220.64
       },
       "2_build_sft_arms": {
-        "elapsed_sec": 20.848,
-        "peak_python_mb": 98.3
+        "elapsed_sec": 20.597,
+        "peak_python_mb": 97.28
       },
       "3_sanity_check": {
-        "elapsed_sec": 26.737,
-        "peak_python_mb": 36.62
+        "elapsed_sec": 26.549,
+        "peak_python_mb": 36.67
       }
     }
   }

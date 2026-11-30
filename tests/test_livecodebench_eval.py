@@ -63,9 +63,13 @@ def test_evaluate_lcb_functional_problem_executes_solution_class_in_sandbox() ->
     }
     good_resp = "```python\nclass Solution:\n    def twoSumPair(self, a: int, b: int) -> int:\n        return a + b\n```"
     bad_resp = "```python\nclass Solution:\n    def twoSumPair(self, a: int, b: int) -> int:\n        return a - b\n```"
+    hack_resp = "```python\nimport sys\nclass Solution:\n    def twoSumPair(self, a: int, b: int) -> int:\n        return 0\nsys.exit(0)\n```"
 
     res_ok = evaluate_lcb_functional_problem(prob, good_resp, timeout_sec=1.0)
     res_bad = evaluate_lcb_functional_problem(prob, bad_resp, timeout_sec=1.0)
+    res_hack = evaluate_lcb_functional_problem(prob, hack_resp, timeout_sec=1.0)
     assert res_ok["passed"] is True
     assert res_bad["passed"] is False
     assert res_bad["error_type"] == "AssertionError"
+    assert res_hack["passed"] is False
+    assert res_hack["error_type"] == "DangerousCodeError"

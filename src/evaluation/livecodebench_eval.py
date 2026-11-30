@@ -5,10 +5,56 @@ import contextlib
 import json
 import pickle
 import zlib
+from pathlib import Path
 from typing import Any
 
 from src.curation.cleaning_funnel import extract_python_code
+from src.evaluation.sandbox_guard import check_safe_python_ast, wrap_with_sentinel
 from src.synthesis.sandbox_runner import run_in_sandbox
+
+LCB_RELEASE_FILES: dict[str, list[str]] = {
+    "release_v1": ["test.jsonl"],
+    "release_v2": ["test.jsonl", "test2.jsonl"],
+    "release_v3": ["test.jsonl", "test2.jsonl", "test3.jsonl"],
+    "release_v4": ["test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl"],
+    "release_v5": ["test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl", "test5.jsonl"],
+    "release_v6": ["test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl", "test5.jsonl", "test6.jsonl"],
+}
+
+
+def load_lcb_dataset_rows(dataset_name: str = "livecodebench/code_generation_lite", version_tag: str = "release_v5") -> list[dict[str, Any]]:
+    """Load LiveCodeBench rows cleanly on datasets>=4.0 (via hf_hub_download JSONL shards) with datasets fallback."""
+    filenames = LCB_RELEASE_FILES.get(version_tag)
+    if filenames is not None:
+        try:
+            from huggingface_hub import hf_hub_download
+
+            rows: list[dict[str, Any]] = []
+            for fn in filenames:
+                local_path = Path(hf_hub_download(repo_id=dataset_name, filename=fn, repo_type="dataset"))
+                with local_path.open("r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line:
+                            rows.append(json.loads(line))
+            if rows:
+                return rows
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Warn] hf_hub_download fallback triggered for {dataset_name}/{version_tag}: {exc}", flush=True)
+
+    import inspect
+
+    from datasets import load_dataset
+
+    sig = inspect.signature(load_dataset)
+    kwargs: dict[str, Any] = {"split": "test"}
+    if "trust_remote_code" in sig.parameters:
+        kwargs["trust_remote_code"] = True
+    try:
+        ds = load_dataset(dataset_name, version_tag=version_tag, **kwargs)
+    except TypeError:
+        ds = load_dataset(dataset_name, **kwargs)
+    return [dict(r) for r in ds]
 
 
 def filter_lcb_functional_holdout(
@@ -96,6 +142,17 @@ def evaluate_lcb_functional_problem(
             "stderr": "No Python code block extracted.",
         }
 
+    is_safe, unsafe_reasons = check_safe_python_ast(code)
+    if not is_safe:
+        return {
+            "task_id": qid,
+            "difficulty": str(problem.get("difficulty") or ""),
+            "contest_date": str(problem.get("contest_date") or "")[:10],
+            "passed": False,
+            "error_type": "DangerousCodeError",
+            "stderr": "; ".join(unsafe_reasons),
+        }
+
     cases = _decode_test_cases(problem.get("public_test_cases")) + _decode_test_cases(problem.get("private_test_cases"))
     func_cases = [c for c in cases if str(c.get("testtype", "functional")).lower() == "functional"]
     func_name = _extract_func_name(problem)
@@ -109,10 +166,8 @@ def evaluate_lcb_functional_problem(
             "stderr": "Missing functional test cases or func_name.",
         }
 
-    harness = (
-        "import json\n"
-        "from typing import *\n\n"
-        f"{code}\n\n"
+    prefixed_code = "import json\nfrom typing import *\n\n" + code
+    test_harness = (
         f"_CASES = json.loads({json.dumps(json.dumps(func_cases))})\n"
         f"_FN_NAME = {json.dumps(func_name)}\n"
         "_TARGET = getattr(Solution(), _FN_NAME) if 'Solution' in globals() else globals()[_FN_NAME]\n"
@@ -123,7 +178,8 @@ def evaluate_lcb_functional_problem(
         "    _got = _TARGET(*_args)\n"
         "    assert _got == _expected, f'Case {_idx} failed: got {_got!r}, expected {_expected!r}'\n"
     )
-    outcome = run_in_sandbox(harness, timeout_sec=timeout_sec)
+    harness, sentinel = wrap_with_sentinel(prefixed_code, test_harness)
+    outcome = run_in_sandbox(harness, timeout_sec=timeout_sec, expected_stdout_sentinel=sentinel)
     return {
         "task_id": qid,
         "difficulty": str(problem.get("difficulty") or ""),

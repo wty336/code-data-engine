@@ -10,6 +10,7 @@ from src.evaluation.livecodebench_eval import (
     build_lcb_functional_prompt,
     evaluate_lcb_functional_problem,
     filter_lcb_functional_holdout,
+    load_lcb_dataset_rows,
 )
 from src.evaluation.stats import bootstrap_pass_at_1_ci
 
@@ -30,15 +31,10 @@ def main() -> None:
     if args.local_lcb_jsonl is not None:
         raw_rows = read_jsonl(args.local_lcb_jsonl)
     else:
-        from datasets import load_dataset
-
-        ds = load_dataset(
-            str(lcb_cfg["dataset_name"]),
+        raw_rows = load_lcb_dataset_rows(
+            dataset_name=str(lcb_cfg["dataset_name"]),
             version_tag=str(lcb_cfg["version_tag"]),
-            split="test",
-            trust_remote_code=True,
         )
-        raw_rows = [dict(r) for r in ds]
 
     problems = filter_lcb_functional_holdout(
         raw_rows,
@@ -51,7 +47,11 @@ def main() -> None:
     from vllm import LLM, SamplingParams
 
     llm = LLM(model=args.model_path, dtype="bfloat16", trust_remote_code=False)
-    params = SamplingParams(temperature=0.0, max_tokens=1024, stop=["<|im_end|>", "<|endoftext|>"])
+    params = SamplingParams(
+        temperature=0.0,
+        max_tokens=int(lcb_cfg.get("max_new_tokens", 2048)),
+        stop=["<|im_end|>", "<|endoftext|>"],
+    )
     sys_prompt = str(cfg["system_prompt"]).strip()
     prompts = [
         f"<|im_start|>system\n{sys_prompt}<|im_end|>\n"

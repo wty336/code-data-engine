@@ -34,3 +34,13 @@ def test_sandbox_batch_runner_preserves_order() -> None:
     assert results["id_1"].passed is True
     assert results["id_2"].passed is False
     assert results["id_2"].error_type == "AssertionError"
+
+
+def test_sandbox_rejects_early_exit_when_sentinel_is_required() -> None:
+    outcome = run_in_sandbox(
+        "import sys\nsys.exit(0)\nprint('__CDE_SENTINEL__')",
+        timeout_sec=1.0,
+        expected_stdout_sentinel="__CDE_SENTINEL__",
+    )
+    assert outcome.passed is False
+    assert outcome.error_type == "SentinelMissingError"

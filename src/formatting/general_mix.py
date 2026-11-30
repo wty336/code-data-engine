@@ -11,7 +11,8 @@ from src.curation.decontamination import _word_ngrams
 
 CODE_SIGNAL_RE = re.compile(
     r"(```|def\s+\w+\s*\(|class\s+\w+|import\s+\w+|#include|public\s+static|SELECT\s+.+\s+FROM|"
-    r"\b(?:python|javascript|typescript|java|c\+\+|golang|rust|sql|html|css|regex|algorithm|leetcode|debugging|compile)\b)",
+    r"\b(?:python|javascript|typescript|java|c\+\+|golang|rust|sql|html|css|regex|algorithm|leetcode|debugging|compile|"
+    r"programming|coding|software\s+development|source\s+code|programaci[oó]n|c[oó]digo)\b)",
     re.IGNORECASE,
 )
 MATH_SIGNAL_RE = re.compile(
@@ -20,6 +21,98 @@ MATH_SIGNAL_RE = re.compile(
     re.IGNORECASE,
 )
 NON_LATIN_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]")
+NON_ENGLISH_LATIN_RE = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff\u00a1\u00bf\u00ab\u00bb]")
+ENGLISH_STOPWORDS = frozenset(
+    {
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "to",
+        "of",
+        "and",
+        "in",
+        "for",
+        "on",
+        "with",
+        "that",
+        "this",
+        "a",
+        "an",
+        "you",
+        "your",
+        "it",
+        "as",
+        "can",
+        "have",
+        "has",
+        "from",
+        "or",
+        "by",
+        "not",
+        "will",
+        "would",
+        "how",
+        "what",
+        "why",
+        "when",
+        "which",
+        "who",
+        "if",
+        "do",
+        "does",
+        "about",
+        "into",
+        "more",
+        "their",
+        "they",
+    }
+)
+FOREIGN_LATIN_STOPWORDS = frozenset(
+    {
+        "el",
+        "la",
+        "los",
+        "las",
+        "de",
+        "del",
+        "que",
+        "para",
+        "por",
+        "una",
+        "unos",
+        "con",
+        "como",
+        "pero",
+        "este",
+        "esta",
+        "estos",
+        "estas",
+        "son",
+        "le",
+        "les",
+        "des",
+        "une",
+        "dans",
+        "pour",
+        "avec",
+        "est",
+        "sont",
+        "der",
+        "die",
+        "das",
+        "und",
+        "ist",
+        "nicht",
+        "mit",
+        "auf",
+        "ein",
+        "eine",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -44,6 +137,17 @@ class GeneralMixResult:
     stats: dict[str, Any]
 
 
+def _looks_like_pure_english(text: str) -> bool:
+    words = re.findall(r"[a-zA-Z]+", text.lower())
+    if len(words) < 6:
+        return True
+    en_hits = sum(1 for w in words if w in ENGLISH_STOPWORDS)
+    foreign_hits = sum(1 for w in words if w in FOREIGN_LATIN_STOPWORDS)
+    if foreign_hits >= 2 and foreign_hits >= en_hits:
+        return False
+    return (en_hits / len(words)) >= 0.12
+
+
 def is_non_code_non_math_english(
     instruction: str,
     response: str,
@@ -58,10 +162,12 @@ def is_non_code_non_math_english(
     combined = f"{inst}\n{resp}"
     if len(combined) > max_total_chars:
         return False
-    if NON_LATIN_RE.search(combined):
+    if NON_LATIN_RE.search(combined) or NON_ENGLISH_LATIN_RE.search(combined):
         return False
     ascii_letters = sum(1 for ch in combined if ("a" <= ch.lower() <= "z"))
     if ascii_letters / max(len(combined), 1) < 0.55:
+        return False
+    if not _looks_like_pure_english(combined):
         return False
     return not (CODE_SIGNAL_RE.search(combined) or MATH_SIGNAL_RE.search(combined))
 
@@ -178,10 +284,12 @@ def fetch_general_candidates_from_hf(
     primary_dataset: str = "allenai/tulu-3-sft-mixture",
     fallback_dataset: str = "HuggingFaceH4/ultrachat_200k",
     max_scan_rows: int = 12000,
+    target_qualified_pool: int = 1500,
 ) -> list[GeneralSample]:
     from datasets import load_dataset
 
     candidates: list[GeneralSample] = []
+    qualified_count = 0
     specs = [
         (primary_dataset, "train", "tulu3"),
         (fallback_dataset, "train_sft", "ultrachat_200k"),
@@ -190,7 +298,7 @@ def fetch_general_candidates_from_hf(
         try:
             stream = load_dataset(ds_name, split=split_name, streaming=True)
             for idx, row in enumerate(stream):
-                if idx >= max_scan_rows:
+                if idx >= max_scan_rows or qualified_count >= target_qualified_pool:
                     break
                 src_sub = str(row.get("source", "")).lower()
                 if any(bad in src_sub for bad in ("code", "math", "gsm", "numina", "evol_code", "opc")):
@@ -201,15 +309,16 @@ def fetch_general_candidates_from_hf(
                 pair = _extract_first_turn_pair(msgs)
                 if pair is None:
                     continue
-                candidates.append(
-                    GeneralSample(
-                        id=f"gen_{tag}_{idx:06d}",
-                        source=f"{tag}:{src_sub}" if src_sub else tag,
-                        instruction=pair[0],
-                        response=pair[1],
-                    )
+                sample = GeneralSample(
+                    id=f"gen_{tag}_{idx:06d}",
+                    source=f"{tag}:{src_sub}" if src_sub else tag,
+                    instruction=pair[0],
+                    response=pair[1],
                 )
-            if len(candidates) >= 1500:
+                candidates.append(sample)
+                if is_non_code_non_math_english(sample.instruction, sample.response):
+                    qualified_count += 1
+            if qualified_count >= target_qualified_pool:
                 break
         except Exception as exc:  # noqa: BLE001
             print(f"[Warn] Failed streaming {ds_name} ({split_name}): {exc}", flush=True)

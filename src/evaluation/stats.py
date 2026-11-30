@@ -93,3 +93,30 @@ def load_evalplus_task_outcomes(eval_results_path: Path) -> tuple[dict[str, bool
         base_out[str(task_id)] = str(first.get("base_status", "")).lower() == "pass"
         plus_out[str(task_id)] = str(first.get("plus_status", "")).lower() == "pass"
     return base_out, plus_out
+
+
+def load_evalplus_badcase_rows(eval_results_path: Path) -> list[dict[str, object]]:
+    """Convert EvalPlus `*_eval_results.json` entries into rows compatible with `analyze_badcases`."""
+    data = json.loads(eval_results_path.read_text(encoding="utf-8"))
+    eval_block = data.get("eval", data)
+    rows: list[dict[str, object]] = []
+    for task_id, entries in eval_block.items():
+        if not entries:
+            continue
+        first = entries[0]
+        passed = str(first.get("plus_status", "")).lower() == "pass"
+        base_ok = str(first.get("base_status", "")).lower() == "pass"
+        err = None if passed else ("AssertionError" if base_ok else "SyntaxError")
+        if not passed and first.get("solution"):
+            sol = str(first["solution"])
+        else:
+            sol = str(first.get("solution") or "")
+        rows.append(
+            {
+                "task_id": str(task_id),
+                "passed": passed,
+                "error_type": err,
+                "response": sol,
+            }
+        )
+    return rows

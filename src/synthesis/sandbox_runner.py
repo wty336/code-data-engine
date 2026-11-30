@@ -41,7 +41,12 @@ def parse_error_type(stderr: str) -> str:
     return "RuntimeError"
 
 
-def run_in_sandbox(code: str, timeout_sec: float = 10.0, max_output_bytes: int = 4096) -> SandboxOutcome:
+def run_in_sandbox(
+    code: str,
+    timeout_sec: float = 10.0,
+    max_output_bytes: int = 4096,
+    expected_stdout_sentinel: str | None = None,
+) -> SandboxOutcome:
     """Execute Python code in an isolated (-I) subprocess inside a temporary working directory."""
     safe_env = {"PYTHONIOENCODING": "utf-8"}
     for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATH"):
@@ -65,6 +70,14 @@ def run_in_sandbox(code: str, timeout_sec: float = 10.0, max_output_bytes: int =
             return SandboxOutcome(passed=False, error_type="TimeoutError", stderr=f"Execution timed out after {timeout_sec}s")
 
     if proc.returncode == 0:
+        if expected_stdout_sentinel is not None:
+            stdout_tail = (proc.stdout or "").rstrip()
+            if not stdout_tail.endswith(expected_stdout_sentinel):
+                return SandboxOutcome(
+                    passed=False,
+                    error_type="SentinelMissingError",
+                    stderr="Execution exited 0 before reaching test completion sentinel.",
+                )
         return SandboxOutcome(passed=True, error_type=None, stderr="")
 
     stderr_text = _truncate_utf8((proc.stderr or proc.stdout or "").strip(), max_output_bytes)
@@ -76,12 +89,17 @@ def run_batch_in_sandbox(
     timeout_sec: float = 10.0,
     max_output_bytes: int = 4096,
     max_workers: int = 8,
+    expected_sentinels: dict[str, str] | None = None,
 ) -> dict[str, SandboxOutcome]:
     if not jobs:
         return {}
+    sentinels = expected_sentinels or {}
     results: dict[str, SandboxOutcome] = {}
     with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(jobs)))) as pool:
-        futures = {slot_id: pool.submit(run_in_sandbox, code, timeout_sec, max_output_bytes) for slot_id, code in jobs}
+        futures = {
+            slot_id: pool.submit(run_in_sandbox, code, timeout_sec, max_output_bytes, sentinels.get(slot_id))
+            for slot_id, code in jobs
+        }
         for slot_id, fut in futures.items():
             results[slot_id] = fut.result()
     return results

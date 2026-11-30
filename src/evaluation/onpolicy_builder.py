@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.curation.cleaning_funnel import extract_python_code
+from src.evaluation.sandbox_guard import check_safe_python_ast, wrap_with_sentinel
 from src.synthesis.generator import build_blind_solution_prompt, strip_trailing_asserts
 from src.synthesis.sandbox_runner import run_batch_in_sandbox
 
@@ -63,6 +64,7 @@ def build_dpo_and_grpo_datasets(
     cfg = config or OnPolicyConfig()
 
     jobs: list[tuple[str, str]] = []
+    sentinels: dict[str, str] = {}
     job_valid_code: dict[str, bool] = {}
     for rec in rl_records:
         sid = str(rec["slot_id"])
@@ -78,13 +80,20 @@ def build_dpo_and_grpo_datasets(
             if not cleaned:
                 job_valid_code[jid] = False
                 continue
+            is_safe, _ = check_safe_python_ast(cleaned)
+            if not is_safe:
+                job_valid_code[jid] = False
+                continue
             job_valid_code[jid] = True
-            jobs.append((jid, f"{cleaned}\n\n{unit_tests}\n"))
+            script, sentinel = wrap_with_sentinel(cleaned, unit_tests)
+            jobs.append((jid, script))
+            sentinels[jid] = sentinel
 
     outcomes = run_batch_in_sandbox(
         jobs,
         timeout_sec=cfg.sandbox_timeout_sec,
         max_workers=cfg.sandbox_max_workers,
+        expected_sentinels=sentinels,
     )
 
     pass_hist: Counter[int] = Counter()

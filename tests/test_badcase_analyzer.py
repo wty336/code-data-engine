@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from scripts.run_report import discover_eval_index, load_lm_eval_acc
+from src.common.io import write_jsonl
 from src.evaluation.badcase_analyzer import analyze_badcases
 from src.evaluation.report_writer import ArmEvalBundle, write_stage3_eval_report
+from src.evaluation.stats import load_evalplus_badcase_rows
 
 
 def test_badcase_analyzer_categorizes_and_picks_3_diverse_examples() -> None:
@@ -63,3 +67,36 @@ def test_stage3_report_writer_emits_ci_mcnemar_and_noise_band(tmp_path: Path) ->
     assert "配对 McNemar 检验" in txt
     assert "统计噪声带" in txt
     assert "LiveCodeBench" in txt
+
+
+def test_run_report_discover_eval_dir_and_lm_eval_nested_json(tmp_path: Path) -> None:
+    for arm_tag in ("exp1_prime_dirty_2k_s42", "exp3b_grpo_filtered_s42"):
+        arm_dir = tmp_path / arm_tag
+        (arm_dir / "humaneval").mkdir(parents=True)
+        (arm_dir / "mbpp").mkdir(parents=True)
+        (arm_dir / "gsm8k" / "model_sub").mkdir(parents=True)
+        (arm_dir / "mmlu" / "model_sub").mkdir(parents=True)
+
+        passed = "pass" if "grpo" in arm_tag else "fail"
+        he_res = {"eval": {"HumanEval/0": [{"base_status": passed, "plus_status": passed, "solution": "def f(): return 1"}]}}
+        mb_res = {"eval": {"Mbpp/1": [{"base_status": passed, "plus_status": passed, "solution": "def g(): return 2"}]}}
+        (arm_dir / "humaneval" / "samples_eval_results.json").write_text(json.dumps(he_res), encoding="utf-8")
+        (arm_dir / "mbpp" / "samples_eval_results.json").write_text(json.dumps(mb_res), encoding="utf-8")
+        (arm_dir / "gsm8k" / "model_sub" / "results_2026.json").write_text(
+            json.dumps({"results": {"gsm8k": {"exact_match,strict-match": 0.65}}}),
+            encoding="utf-8",
+        )
+        (arm_dir / "mmlu" / "model_sub" / "results_2026.json").write_text(
+            json.dumps({"results": {"mmlu": {"acc,none": 0.72}}}),
+            encoding="utf-8",
+        )
+        write_jsonl(arm_dir / "lcb_holdout.jsonl", [{"task_id": "LCB/0", "passed": "grpo" in arm_tag, "error_type": None, "response": "ok"}])
+
+    idx = discover_eval_index(tmp_path)
+    assert len(idx["arms"]) == 2
+    assert load_lm_eval_acc(Path(idx["arms"][0]["gsm8k_json"]), "gsm8k") == 0.65
+    assert load_lm_eval_acc(Path(idx["arms"][0]["mmlu_json"]), "mmlu") == 0.72
+
+    ep_badcases = load_evalplus_badcase_rows(Path(idx["arms"][0]["mbpp_eval"]))
+    assert ep_badcases[0]["task_id"] == "Mbpp/1"
+    assert ep_badcases[0]["passed"] is False

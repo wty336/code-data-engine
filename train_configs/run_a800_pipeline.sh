@@ -28,20 +28,30 @@ merge_lora() {
 eval_model_full() {
   local tag="$1"
   local model_dir="$2"
+  local is_base="${3:-false}"
   local out_dir="outputs/eval/${tag}"
   mkdir -p "${out_dir}"
 
-  evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy --root "${out_dir}"
-  evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy --root "${out_dir}"
+  local ep_extra=""
+  local lm_extra=""
+  if [ "${is_base}" = "true" ]; then
+    # Qwen3-4B-Base ships a chat_template; force raw base completion for Exp 0 anchor
+    ep_extra="--force-base-prompt"
+  else
+    lm_extra="--apply_chat_template"
+  fi
+
+  evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy ${ep_extra} --root "${out_dir}"
+  evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy ${ep_extra} --root "${out_dir}"
   python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks gsm8k --limit 200 --seed 42 --output_path "${out_dir}/gsm8k"
+    --tasks gsm8k --limit 200 --seed 42 ${lm_extra} --output_path "${out_dir}/gsm8k"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks mmlu --limit 400 --seed 42 --output_path "${out_dir}/mmlu"
+    --tasks mmlu --limit 400 --seed 42 ${lm_extra} --output_path "${out_dir}/mmlu"
 }
 
 echo "=== [1/5] Exp 0 Base Reference Anchor ==="
-eval_model_full "exp0_base" "Qwen/Qwen3-4B-Base"
+eval_model_full "exp0_base" "Qwen/Qwen3-4B-Base" "true"
 
 echo "=== [2/5] SFT Arms (Exp 1 + Core 2-Seed Exp 1' / Exp 2a / Exp 2b) ==="
 llamafactory-cli train train_configs/a800_sft_exp1_dirty8k.yaml
@@ -78,4 +88,5 @@ python scripts/run_grpo.py --config train_configs/a800_grpo_exp3b_random.yaml
 merge_lora "checkpoints/exp2b_mix_2k_s42_merged" "checkpoints/exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
 eval_model_full "exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
 
-echo "All A800 Stage 3 runs finished! Run scripts/run_report.py to generate reports/stage3_eval_report.md."
+echo "All A800 Stage 3 runs finished! Generating reports/stage3_eval_report.md ..."
+python scripts/run_report.py --eval-dir outputs/eval --report-path reports/stage3_eval_report.md

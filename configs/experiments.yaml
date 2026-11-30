@@ -46,7 +46,7 @@ onpolicy:
   num_samples_k: 8
   temperature: 0.8
   top_p: 0.95
-  max_new_tokens: 1024
+  max_new_tokens: 2048
   sandbox_timeout_sec: 3.0
   sandbox_max_workers: 8
   dpo_min_pass: 1
@@ -71,6 +71,7 @@ evaluation:
     min_contest_date: "2024-06-01"
     platform: "leetcode"
     allowed_difficulties: ["easy", "medium"]
+    max_new_tokens: 2048
     sandbox_timeout_sec: 5.0
   lm_eval:
     gsm8k_limit: 200

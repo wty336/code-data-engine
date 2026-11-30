@@ -10,7 +10,30 @@ import yaml
 from src.common.io import read_jsonl
 from src.evaluation.badcase_analyzer import analyze_badcases
 from src.evaluation.report_writer import ArmEvalBundle, write_stage3_eval_report
-from src.evaluation.stats import load_evalplus_task_outcomes
+from src.evaluation.stats import load_evalplus_badcase_rows, load_evalplus_task_outcomes
+
+ARM_REGISTRY: list[tuple[str, str, str]] = [
+    ("exp0_base", "Exp 0 (Base Anchor)", "参考锚点"),
+    ("exp1_dirty_8k_s42", "Exp 1 (8K Dirty Python, s42)", "多而脏上限"),
+    ("exp1_prime_dirty_2k_s42", "Exp 1' (2K Dirty+350, s42)", "同量脏对照"),
+    ("exp1_prime_dirty_2k_s123", "Exp 1' (2K Dirty+350, s123)", "同量脏对照(seed123)"),
+    ("exp2a_clean_2k_s42", "Exp 2a (2K Clean+350, s42)", "Stage 1 清洗臂"),
+    ("exp2a_clean_2k_s123", "Exp 2a (2K Clean+350, s123)", "Stage 1 清洗臂(seed123)"),
+    ("exp2b_mix_2k_s42", "Exp 2b (1K+1K Synth+350, s42)", "真实+合成臂"),
+    ("exp2b_mix_2k_s123", "Exp 2b (1K+1K Synth+350, s123)", "真实+合成臂(seed123)"),
+    ("exp3a_onpolicy_dpo_s42", "Exp 3a (On-policy DPO, s42)", "On-policy DPO"),
+    ("exp3b_grpo_filtered_s42", "Exp 3b-filtered (Pass@8 GRPO, s42)", "Pass@8 精筛 GRPO"),
+    ("exp3b_grpo_random_s42", "Exp 3b-random (Random GRPO, s42)", "等步随机 GRPO"),
+]
+
+DEFAULT_COMPARISONS: list[tuple[str, str]] = [
+    ("Exp 1' (2K Dirty+350, s42)", "Exp 2a (2K Clean+350, s42)"),
+    ("Exp 2a (2K Clean+350, s42)", "Exp 2b (1K+1K Synth+350, s42)"),
+    ("Exp 1' (2K Dirty+350, s42)", "Exp 2b (1K+1K Synth+350, s42)"),
+    ("Exp 2b (1K+1K Synth+350, s42)", "Exp 3a (On-policy DPO, s42)"),
+    ("Exp 2b (1K+1K Synth+350, s42)", "Exp 3b-filtered (Pass@8 GRPO, s42)"),
+    ("Exp 3b-random (Random GRPO, s42)", "Exp 3b-filtered (Pass@8 GRPO, s42)"),
+]
 
 
 def _load_lcb_outcomes(path: Path) -> dict[str, bool]:
@@ -19,10 +42,18 @@ def _load_lcb_outcomes(path: Path) -> dict[str, bool]:
     return {str(r["task_id"]): bool(r["passed"]) for r in read_jsonl(path)}
 
 
-def _load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
+def load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
     if not path.exists():
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
+    target_json = path
+    if path.is_dir():
+        candidates = sorted(path.rglob("results*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not candidates:
+            candidates = sorted(path.rglob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not candidates:
+            return None
+        target_json = candidates[0]
+    data = json.loads(target_json.read_text(encoding="utf-8"))
     results = data.get("results", {})
     for key, val in results.items():
         if key.startswith(task_prefix) and isinstance(val, dict):
@@ -32,26 +63,78 @@ def _load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
     return None
 
 
+def _find_evalplus_file(arm_dir: Path, dataset_tag: str) -> str | None:
+    matches = sorted(
+        (p for p in arm_dir.rglob("*eval_results.json") if dataset_tag in p.as_posix().lower()),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return str(matches[0]) if matches else None
+
+
+def discover_eval_index(eval_dir: Path) -> dict[str, Any]:
+    arms: list[dict[str, Any]] = []
+    by_tag: dict[str, Path] = {}
+    for dir_tag, display_name, role in ARM_REGISTRY:
+        arm_dir = eval_dir / dir_tag
+        if not arm_dir.is_dir():
+            continue
+        by_tag[dir_tag] = arm_dir
+        entry: dict[str, Any] = {
+            "tag": dir_tag,
+            "name": display_name,
+            "role": role,
+            "humaneval_eval": _find_evalplus_file(arm_dir, "humaneval"),
+            "mbpp_eval": _find_evalplus_file(arm_dir, "mbpp"),
+            "lcb_jsonl": str(arm_dir / "lcb_holdout.jsonl") if (arm_dir / "lcb_holdout.jsonl").exists() else None,
+            "gsm8k_json": str(arm_dir / "gsm8k") if (arm_dir / "gsm8k").exists() else None,
+            "mmlu_json": str(arm_dir / "mmlu") if (arm_dir / "mmlu").exists() else None,
+        }
+        arms.append(entry)
+
+    index: dict[str, Any] = {"arms": arms, "comparisons": [list(p) for p in DEFAULT_COMPARISONS]}
+    base_dir = by_tag.get("exp1_prime_dirty_2k_s42")
+    targ_dir = by_tag.get("exp3b_grpo_filtered_s42") or by_tag.get("exp2b_mix_2k_s42")
+    if base_dir and targ_dir:
+        base_lcb = base_dir / "lcb_holdout.jsonl"
+        targ_lcb = targ_dir / "lcb_holdout.jsonl"
+        if base_lcb.exists() and targ_lcb.exists():
+            index["badcase_baseline_jsonl"] = str(base_lcb)
+            index["badcase_target_jsonl"] = str(targ_lcb)
+        else:
+            b_mbpp = _find_evalplus_file(base_dir, "mbpp")
+            t_mbpp = _find_evalplus_file(targ_dir, "mbpp")
+            if b_mbpp and t_mbpp:
+                index["badcase_baseline_evalplus"] = b_mbpp
+                index["badcase_target_evalplus"] = t_mbpp
+    return index
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Stage 3c: Aggregate EvalPlus, LiveCodeBench, lm-eval, and Badcase into final report"
     )
     parser.add_argument("--config", type=Path, default=Path("configs/experiments.yaml"))
-    parser.add_argument("--results-index", type=Path, required=True, help="JSON mapping arm entries to eval file paths")
+    parser.add_argument("--results-index", type=Path, default=None, help="JSON mapping arm entries to eval file paths")
+    parser.add_argument("--eval-dir", type=Path, default=None, help="Auto-discover outputs/eval/<arm_tag> layout")
     parser.add_argument("--report-path", type=Path, default=Path("reports/stage3_eval_report.md"))
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     eval_cfg = cfg["evaluation"]
-    index: dict[str, Any] = json.loads(args.results_index.read_text(encoding="utf-8"))
+    if args.results_index is not None:
+        index: dict[str, Any] = json.loads(args.results_index.read_text(encoding="utf-8"))
+    else:
+        eval_root = args.eval_dir or Path(cfg["outputs"]["eval_dir"])
+        index = discover_eval_index(eval_root)
 
     bundles: list[ArmEvalBundle] = []
     for entry in index["arms"]:
         he_plus = load_evalplus_task_outcomes(Path(entry["humaneval_eval"]))[1] if entry.get("humaneval_eval") else {}
         mb_plus = load_evalplus_task_outcomes(Path(entry["mbpp_eval"]))[1] if entry.get("mbpp_eval") else {}
         lcb = _load_lcb_outcomes(Path(entry["lcb_jsonl"])) if entry.get("lcb_jsonl") else {}
-        gsm = _load_lm_eval_acc(Path(entry["gsm8k_json"]), "gsm8k") if entry.get("gsm8k_json") else None
-        mmlu = _load_lm_eval_acc(Path(entry["mmlu_json"]), "mmlu") if entry.get("mmlu_json") else None
+        gsm = load_lm_eval_acc(Path(entry["gsm8k_json"]), "gsm8k") if entry.get("gsm8k_json") else None
+        mmlu = load_lm_eval_acc(Path(entry["mmlu_json"]), "mmlu") if entry.get("mmlu_json") else None
         bundles.append(
             ArmEvalBundle(
                 arm_name=str(entry["name"]),
@@ -69,6 +152,12 @@ def main() -> None:
         badcase_summary = analyze_badcases(
             read_jsonl(Path(index["badcase_baseline_jsonl"])),
             read_jsonl(Path(index["badcase_target_jsonl"])),
+            top_examples=3,
+        )
+    elif index.get("badcase_baseline_evalplus") and index.get("badcase_target_evalplus"):
+        badcase_summary = analyze_badcases(
+            load_evalplus_badcase_rows(Path(index["badcase_baseline_evalplus"])),
+            load_evalplus_badcase_rows(Path(index["badcase_target_evalplus"])),
             top_examples=3,
         )
 

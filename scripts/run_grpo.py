@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 from pathlib import Path
 
 import yaml
 
 from src.common.io import read_jsonl
 from src.common.repro import set_seed
-from src.evaluation.grpo_reward import make_trl_reward_fn
+from src.evaluation.grpo_reward import build_compatible_grpo_kwargs, make_trl_reward_fn
 
 
 def main() -> None:
@@ -22,10 +23,18 @@ def main() -> None:
 
     from datasets import Dataset
     from peft import LoraConfig
+    from transformers import AutoTokenizer
     from trl import GRPOConfig, GRPOTrainer
 
     rows = read_jsonl(Path(cfg["dataset_path"]))
     dataset = Dataset.from_list(rows)
+
+    tokenizer = AutoTokenizer.from_pretrained(str(cfg["model_name_or_path"]), trust_remote_code=False)
+    # Qwen3-4B-Base defaults eos_token to <|endoftext|>; enforce ChatML <|im_end|> so GRPO rollout stops cleanly
+    if "<|im_end|>" in tokenizer.get_vocab():
+        tokenizer.eos_token = "<|im_end|>"
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = "<|endoftext|>" if "<|endoftext|>" in tokenizer.get_vocab() else tokenizer.eos_token
 
     peft_config = LoraConfig(
         r=int(cfg.get("lora_r", 32)),
@@ -34,24 +43,9 @@ def main() -> None:
         target_modules=cfg.get("target_modules", "all-linear"),
         task_type="CAUSAL_LM",
     )
-    grpo_args = GRPOConfig(
-        output_dir=str(cfg["output_dir"]),
-        learning_rate=float(cfg.get("learning_rate", 5e-6)),
-        max_steps=int(cfg["max_steps"]),
-        per_device_train_batch_size=int(cfg.get("per_device_train_batch_size", 2)),
-        gradient_accumulation_steps=int(cfg.get("gradient_accumulation_steps", 4)),
-        num_generations=int(cfg.get("num_generations", 8)),
-        max_prompt_length=int(cfg.get("max_prompt_length", 1024)),
-        max_completion_length=int(cfg.get("max_completion_length", 1024)),
-        beta=float(cfg.get("beta", 0.04)),
-        bf16=True,
-        logging_steps=int(cfg.get("logging_steps", 5)),
-        save_steps=int(cfg.get("save_steps", 50)),
-        seed=int(cfg.get("seed", 42)),
-        use_vllm=bool(cfg.get("use_vllm", True)),
-        vllm_gpu_memory_utilization=float(cfg.get("vllm_gpu_memory_utilization", 0.35)),
-        report_to="none",
-    )
+    supported_cfg_params = set(inspect.signature(GRPOConfig.__init__).parameters.keys())
+    grpo_kwargs = build_compatible_grpo_kwargs(cfg, supported_cfg_params)
+    grpo_args = GRPOConfig(**grpo_kwargs)
 
     reward_fn = make_trl_reward_fn(
         pass_reward=float(cfg.get("pass_reward", 1.0)),
@@ -60,13 +54,20 @@ def main() -> None:
         max_workers=int(cfg.get("sandbox_max_workers", 8)),
     )
 
-    trainer = GRPOTrainer(
-        model=str(cfg["model_name_or_path"]),
-        reward_funcs=[reward_fn],
-        args=grpo_args,
-        train_dataset=dataset,
-        peft_config=peft_config,
-    )
+    trainer_params = set(inspect.signature(GRPOTrainer.__init__).parameters.keys())
+    trainer_kwargs: dict[str, object] = {
+        "model": str(cfg["model_name_or_path"]),
+        "reward_funcs": [reward_fn],
+        "args": grpo_args,
+        "train_dataset": dataset,
+        "peft_config": peft_config,
+    }
+    if "processing_class" in trainer_params:
+        trainer_kwargs["processing_class"] = tokenizer
+    elif "tokenizer" in trainer_params:
+        trainer_kwargs["tokenizer"] = tokenizer
+
+    trainer = GRPOTrainer(**trainer_kwargs)
     trainer.train()
     trainer.save_model(str(cfg["output_dir"]))
 
