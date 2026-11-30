@@ -1,0 +1,25 @@
+model_name_or_path: checkpoints/exp2b_mix_2k_s42_merged
+dataset_path: data/formatted/grpo_random_pool.jsonl
+output_dir: checkpoints/exp3b_grpo_random_s42
+seed: 42
+
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.05
+target_modules: all-linear
+
+learning_rate: 5.0e-6
+max_steps: 120
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 4
+num_generations: 8
+max_prompt_length: 1024
+max_completion_length: 1024
+beta: 0.04
+use_vllm: true
+vllm_gpu_memory_utilization: 0.35
+
+pass_reward: 1.0
+format_reward: 0.1
+sandbox_timeout_sec: 3.0
+sandbox_max_workers: 8
