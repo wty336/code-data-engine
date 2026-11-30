@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from src.evaluation.badcase_analyzer import analyze_badcases
+from src.evaluation.report_writer import ArmEvalBundle, write_stage3_eval_report
+
+
+def test_badcase_analyzer_categorizes_and_picks_3_diverse_examples() -> None:
+    baseline = [
+        {"task_id": "T1", "passed": False, "error_type": "AssertionError", "response": "def f(): return 0"},
+        {"task_id": "T2", "passed": False, "error_type": "IndexError", "response": "def g(a): return a[9]"},
+        {"task_id": "T3", "passed": False, "error_type": "TimeoutError", "response": "def h():\n while True: pass"},
+        {"task_id": "T4", "passed": True, "error_type": None, "response": "def k(): return 1"},
+    ]
+    target = [
+        {"task_id": "T1", "passed": True, "error_type": None, "response": "def f(): return 1"},
+        {"task_id": "T2", "passed": True, "error_type": None, "response": "def g(a): return a[0] if a else None"},
+        {"task_id": "T3", "passed": True, "error_type": None, "response": "def h(): return 42"},
+        {"task_id": "T4", "passed": False, "error_type": "AssertionError", "response": "def k(): return 2"},
+    ]
+    res = analyze_badcases(baseline, target, top_examples=3)
+    assert res["fixed_count"] == 3
+    assert res["regressed_count"] == 1
+    assert len(res["examples"]) == 3
+    assert len({ex["category"] for ex in res["examples"]}) == 3
+
+
+def test_stage3_report_writer_emits_ci_mcnemar_and_noise_band(tmp_path: Path) -> None:
+    he_1p = {f"HE/{i}": (i < 5) for i in range(10)}
+    mb_1p = {f"MB/{i}": (i < 5) for i in range(10)}
+    he_2a = {f"HE/{i}": (i < 6) for i in range(10)}
+    mb_2a = {f"MB/{i}": (i < 6) for i in range(10)}
+
+    bundles = [
+        ArmEvalBundle(
+            arm_name="Exp 1' (2K Dirty Python)",
+            role="因果起点",
+            humaneval_plus=he_1p,
+            mbpp_plus=mb_1p,
+            lcb_holdout={"LCB/0": False, "LCB/1": True},
+            gsm8k_acc=0.45,
+            mmlu_acc=0.58,
+        ),
+        ArmEvalBundle(
+            arm_name="Exp 2a (2K Clean Real)",
+            role="Stage 1 清洗臂",
+            humaneval_plus=he_2a,
+            mbpp_plus=mb_2a,
+            lcb_holdout={"LCB/0": True, "LCB/1": True},
+            gsm8k_acc=0.47,
+            mmlu_acc=0.59,
+        ),
+    ]
+    out = write_stage3_eval_report(
+        report_path=tmp_path / "stage3_eval_report.md",
+        bundles=bundles,
+        comparisons=[("Exp 1' (2K Dirty Python)", "Exp 2a (2K Clean Real)")],
+        badcase_summary={"fixed_count": 2, "regressed_count": 0, "category_counts": {"Logic / Edge Case": 2}, "examples": []},
+    )
+    txt = out.read_text(encoding="utf-8")
+    assert "合并 542 题 Micro Pass@1" in txt
+    assert "配对 McNemar 检验" in txt
+    assert "统计噪声带" in txt
+    assert "LiveCodeBench" in txt
