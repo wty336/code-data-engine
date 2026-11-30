@@ -57,6 +57,7 @@ def main() -> None:
     parser.add_argument("--taxonomy-version", type=str, default="v1", choices=("v1", "v2", "all"), help="Taxonomy version (v1=Wave1 27 leaves, v2=Wave2 27 new leaves x 18 domains)")
     parser.add_argument("--id-prefix", type=str, default="synth", help="Slot ID prefix (e.g. 'synth_w2' for Wave 2)")
     parser.add_argument("--extra-dedup-embeddings", type=Path, action="append", default=None, help="Additional .npz embedding caches for cross-wave dedup")
+    parser.add_argument("--skip-call1-errors", action="store_true", help="Do not retry previously failed Call 1 slots when resuming from checkpoint")
     parser.add_argument(
         "--reasoning-effort",
         type=str,
@@ -89,6 +90,7 @@ def main() -> None:
                 taxonomy_version=args.taxonomy_version,
                 id_prefix=args.id_prefix,
                 extra_dedup_embeddings_paths=args.extra_dedup_embeddings,
+                skip_call1_errors=args.skip_call1_errors,
             )
         )
 

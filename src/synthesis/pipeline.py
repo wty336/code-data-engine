@@ -12,7 +12,12 @@ from src.common.async_llm import (
     LLMBackend,
     OpenAICompatibleBackend,
 )
-from src.common.io import load_embeddings_npz, read_jsonl, write_jsonl
+from src.common.io import (
+    load_completed_ids,
+    load_embeddings_npz,
+    read_jsonl,
+    write_jsonl,
+)
 from src.common.repro import StageTimer, set_seed, write_manifest
 from src.common.schemas import SynthesisRecord
 from src.curation.decontamination import BenchmarkProblem, load_evalplus_benchmarks
@@ -72,6 +77,7 @@ async def _run_slot_group(
     runner: AsyncBatchLLMRunner,
     stage_backends: dict[str, LLMBackend] | None = None,
     show_progress: bool = True,
+    skip_call1_errors: bool = False,
 ) -> tuple[list[SynthesisRecord], dict[str, Any]]:
     llm_cfg = cfg["llm"]
     sb_cfg = cfg["sandbox"]
@@ -83,6 +89,9 @@ async def _run_slot_group(
     # Call 1: Problem statement + unit tests
     c1_out = work_dir / f"{group_name}_call1_problem_tests.jsonl"
     c1_items = [{"slot_id": s.slot_id, "user_prompt": build_problem_test_prompt(s)} for s in slots]
+    if skip_call1_errors and c1_out.exists():
+        c1_ok_ids = load_completed_ids(c1_out, key="slot_id")
+        c1_items = [it for it in c1_items if str(it["slot_id"]) in c1_ok_ids]
     usage[f"{group_name}_call1"] = await runner.run_batch(
         c1_items,
         output_path=c1_out,
@@ -201,6 +210,7 @@ async def run_synthesis_pipeline(
     taxonomy_version: str = "v1",
     id_prefix: str = "synth",
     extra_dedup_embeddings_paths: list[Path] | None = None,
+    skip_call1_errors: bool = False,
 ) -> dict[str, Any]:
     seed = int(cfg["seed"])
     set_seed(seed)
@@ -287,6 +297,7 @@ async def run_synthesis_pipeline(
             runner,
             stage_backends=stage_backends,
             show_progress=show_progress,
+            skip_call1_errors=skip_call1_errors,
         )
 
     print(f"[Stage 2 - 2/3] Running Naive Prompt baseline ({n_naive} slots) ...", flush=True)

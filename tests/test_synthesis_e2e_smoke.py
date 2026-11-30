@@ -121,3 +121,74 @@ async def test_stage2_e2e_pilot_pipeline_with_real_sandbox(tmp_path: Path) -> No
     assert "自愈收益" in report_text
     assert "同口径语义多样性" in report_text
     assert "内部语义去重淘汰" in report_text
+
+
+@pytest.mark.asyncio
+async def test_skip_call1_errors_freezes_failed_call1_slots(tmp_path: Path) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    call1_path = work_dir / "simula_call1_problem_tests.jsonl"
+    backend = ScriptedMockSynthesisBackend()
+    rows = []
+    for idx in range(4):
+        sid = f"synth_{idx:05d}"
+        if idx == 3:
+            rows.append({"slot_id": sid, "error": "timeout", "raw_output": None})
+        else:
+            res = await backend.complete(sid, "You are a problem author", sid, 0.7)
+            rows.append({"slot_id": sid, "raw_output": res.text, "prompt_tokens": 10, "completion_tokens": 10, "error": None})
+    call1_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    cfg = {
+        "seed": 42,
+        "work_dir": str(work_dir),
+        "report_dir": str(tmp_path / "reports"),
+        "stage1_clean_pool": str(tmp_path / "missing_s1.parquet"),
+        "stage1_embeddings_cache": str(tmp_path / "missing_s1.npz"),
+        "embedding_model": "mock",
+        "llm": {
+            "api_base_url": "https://mock",
+            "api_model": "mock",
+            "concurrency": 4,
+            "max_budget_rmb": 10.0,
+            "generation_temperature": 0.7,
+            "repair_temperature": 0.2,
+            "gate_temperature": 0.0,
+        },
+        "planning": {
+            "pilot_slots": 4,
+            "target_final_samples": 10,
+            "min_kept_after_synthesis": 2,
+            "sft_split_size": 1,
+            "naive_baseline_slots": 0,
+            "cross_branch_mix_ratio": 0.40,
+            "difficulty_weights": {"easy": 0.10, "medium": 0.45, "hard": 0.45},
+        },
+        "ast_audit": {"min_assert_count": 5},
+        "sandbox": {"timeout_sec": 2.0, "max_output_bytes": 4096, "max_workers": 2},
+        "quality_gate": {"min_dim_score": 3, "min_total_score": 15},
+        "postprocess": {
+            "internal_semantic_threshold": 0.90,
+            "cross_pool_semantic_threshold": 0.90,
+            "decontam_ngram_n": 10,
+            "decontam_semantic_threshold": 0.85,
+        },
+    }
+    deps = SynthesisPipelineDeps(
+        backend=backend,
+        encoder=UniqueOrthogonalEncoder(),
+        benchmarks=[],
+        stage1_embeddings={},
+    )
+    summary = await run_synthesis_pipeline(
+        cfg=cfg,
+        pilot_slots=4,
+        num_slots_override=None,
+        naive_slots_override=0,
+        min_kept_override=None,
+        deps=deps,
+        skip_call1_errors=True,
+    )
+    assert summary["simula_slots"] == 4
+    assert summary["final_kept"] == 3
+    assert len(call1_path.read_text(encoding="utf-8").splitlines()) == 4
