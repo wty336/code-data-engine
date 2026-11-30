@@ -1,0 +1,77 @@
+seed: 42
+core_sft_seeds: [42, 123]
+base_model: "Qwen/Qwen3-4B-Base"
+system_prompt: "You are a helpful, precise Python programming and general assistant. Follow instructions carefully and write clean, correct solutions."
+
+inputs:
+  exp1_dirty_8k: "data/curated/exp1_raw_dirty_8k.jsonl"
+  exp1_prime_dirty_2k: "data/curated/exp1_prime_raw_dirty_2k.jsonl"
+  real_clean_pool: "data/curated/real_clean_pool.parquet"
+  verifiable_sft: "data/synthesized/verifiable_sft.jsonl"
+  verifiable_rl_pool: "data/synthesized/verifiable_rl_pool.jsonl"
+
+outputs:
+  formatted_dir: "data/formatted"
+  eval_dir: "outputs/eval"
+  report_dir: "reports"
+
+general_mix:
+  target_count: 350
+  decontam_ngram_n: 10
+  max_scan_rows: 12000
+  min_instruction_chars: 15
+  min_response_chars: 30
+  max_total_chars: 6000
+  primary_dataset: "allenai/tulu-3-sft-mixture"
+  fallback_dataset: "HuggingFaceH4/ultrachat_200k"
+
+sft_arms:
+  cutoff_len: 2048
+  effective_batch_size: 16
+  target_epochs_for_budget: 3.0
+  unified_max_steps: 150
+  exp1_dirty_8k_code_size: 8000
+  exp1_prime_code_size: 2000
+  exp2a_clean_code_size: 2000
+  exp2b_real_code_size: 1000
+  exp2b_synth_code_size: 1000
+
+sanity_check:
+  max_seq_len: 2048
+  max_truncation_rate: 0.02
+  im_start_token: "<|im_start|>"
+  im_end_token: "<|im_end|>"
+
+onpolicy:
+  num_samples_k: 8
+  temperature: 0.8
+  top_p: 0.95
+  max_new_tokens: 1024
+  sandbox_timeout_sec: 3.0
+  sandbox_max_workers: 8
+  dpo_min_pass: 1
+  dpo_max_pass: 7
+  dpo_max_length_diff_ratio: 0.25
+  grpo_min_pass: 1
+  grpo_max_pass: 6
+
+grpo_reward:
+  pass_reward: 1.0
+  format_reward: 0.1
+  sandbox_timeout_sec: 3.0
+  sandbox_max_workers: 8
+
+evaluation:
+  bootstrap_resamples: 1000
+  confidence_level: 0.95
+  significance_alpha: 0.05
+  livecodebench:
+    dataset_name: "livecodebench/code_generation_lite"
+    version_tag: "release_v5"
+    min_contest_date: "2024-06-01"
+    platform: "leetcode"
+    allowed_difficulties: ["easy", "medium"]
+    sandbox_timeout_sec: 5.0
+  lm_eval:
+    gsm8k_limit: 200
+    mmlu_limit: 400
