@@ -18,6 +18,7 @@ data/synthesized_wave2/
 data/synth_pilot*/
 reports_pilot*/
 reports_wave1/
+reports_wave2/
 data/formatted/*.jsonl
 checkpoints/
 outputs/

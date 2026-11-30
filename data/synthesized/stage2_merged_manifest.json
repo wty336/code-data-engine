@@ -1,0 +1,39 @@
+{
+  "stage": "stage2_synthesis_merged",
+  "timestamp_utc": "2026-11-30T12:43:02.367392+00:00",
+  "git_commit": "2381b2b",
+  "config": {
+    "sft_size": 1000,
+    "min_kept": 2000,
+    "semantic_threshold": 0.9,
+    "seed": 42
+  },
+  "outputs": {
+    "verifiable_sft": {
+      "path": "data\\synthesized\\verifiable_sft.jsonl",
+      "sha256": "0abeab3c99ec2619eb1766a054da2c136398a8f96045ec6d8324ff30b2aabbad"
+    },
+    "verifiable_rl_pool": {
+      "path": "data\\synthesized\\verifiable_rl_pool.jsonl",
+      "sha256": "a2b6af3f898b741ab79715db8659ad654150c724fd623861f262f9c687c4635c"
+    },
+    "verifiable_merged_pool": {
+      "path": "data\\synthesized\\verifiable_merged_pool.jsonl",
+      "sha256": "efcb75d145a3dd42a0d215eaf9cf40ff20d9d5752f84973528a9a4f702910159"
+    },
+    "report": {
+      "path": "reports\\synthesis_ablation.md",
+      "sha256": "2cd442c5c12c692c4b3fc878f1e70baceeba37e0cdca92544d9f83a8f42b137f"
+    }
+  },
+  "metrics": {
+    "wave1_kept": 1042,
+    "wave2_kept": 1028,
+    "cross_wave_dropped": 0,
+    "merged_kept": 2070,
+    "sft_count": 1000,
+    "rl_count": 1070,
+    "combined_diversity": 0.1268,
+    "report_path": "reports\\synthesis_ablation.md"
+  }
+}

@@ -1,0 +1,177 @@
+{
+  "stage": "stage2_synthesis_wave1",
+  "timestamp_utc": "2026-11-30T01:10:44.534618+00:00",
+  "git_commit": "9fa7f64",
+  "config": {
+    "seed": 42,
+    "work_dir": "data/synthesized",
+    "report_dir": "reports",
+    "stage1_clean_pool": "data/curated/real_clean_pool.parquet",
+    "stage1_embeddings_cache": "data/curated/embeddings.npz",
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "llm": {
+      "api_base_url": "https://litellm.infox-med.com",
+      "api_model": "dfmodel",
+      "concurrency": 20,
+      "request_timeout_sec": 120.0,
+      "max_retries": 2,
+      "max_budget_rmb": 500.0,
+      "generation_temperature": 0.7,
+      "repair_temperature": 0.2,
+      "gate_temperature": 0.0,
+      "call1_reasoning_effort": null,
+      "call2_reasoning_effort": "none",
+      "repair_reasoning_effort": null,
+      "gate_reasoning_effort": "none"
+    },
+    "planning": {
+      "pilot_slots": 100,
+      "full_slots": 3200,
+      "target_final_samples": 2200,
+      "min_kept_after_synthesis": 2000,
+      "sft_split_size": 1000,
+      "naive_baseline_slots": 300,
+      "cross_branch_mix_ratio": 0.4,
+      "difficulty_weights": {
+        "easy": 0.1,
+        "medium": 0.45,
+        "hard": 0.45
+      }
+    },
+    "ast_audit": {
+      "min_assert_count": 5
+    },
+    "sandbox": {
+      "timeout_sec": 10.0,
+      "max_output_bytes": 4096,
+      "max_workers": 8
+    },
+    "quality_gate": {
+      "min_dim_score": 3,
+      "min_total_score": 15
+    },
+    "postprocess": {
+      "internal_semantic_threshold": 0.9,
+      "cross_pool_semantic_threshold": 0.9,
+      "decontam_ngram_n": 10,
+      "decontam_semantic_threshold": 0.85
+    }
+  },
+  "outputs": {
+    "simula_kept_pool": {
+      "path": "data\\synthesized\\simula_kept_pool.jsonl",
+      "sha256": "fef3ca7b10a1676cecefeabb64f117da26df301fdb82895271d7019bc774e212"
+    },
+    "naive_baseline": {
+      "path": "data\\synthesized\\naive_baseline.jsonl",
+      "sha256": "3912e1b5b525350e6efde238b60b216af75fcce411bf37232ea5b1c261fe9ba4"
+    },
+    "synthesis_ablation": {
+      "path": "reports_wave1\\synthesis_ablation.md",
+      "sha256": "6e7cf71ba565f94160f8ba2be98686e0d4b1f9be0bad04958eaeb82d08c81dfc"
+    }
+  },
+  "metrics": {
+    "postprocess": {
+      "input_count": 2736,
+      "internal_dedup_dropped": 1687,
+      "cross_pool_dropped": 2,
+      "decontam_dropped": 5,
+      "decontam_ngram_hits": 0,
+      "decontam_semantic_hits": 5,
+      "kept_count": 1042,
+      "sft_count": 1000,
+      "rl_count": 42,
+      "diversity_after_postprocess": 0.1276
+    },
+    "naive_postprocess": {
+      "input_count": 298,
+      "internal_dedup_dropped": 276,
+      "cross_pool_dropped": 0,
+      "decontam_dropped": 1,
+      "decontam_ngram_hits": 0,
+      "decontam_semantic_hits": 1,
+      "kept_count": 21,
+      "sft_count": 0,
+      "rl_count": 21,
+      "diversity_after_postprocess": 0.2307
+    },
+    "matched_diversity": {
+      "n": 298,
+      "simula_pre_dedup": 0.109,
+      "naive_pre_dedup": 0.011
+    },
+    "llm_usage": {
+      "simula_call1": {
+        "processed": 3041,
+        "failed": 159,
+        "prompt_tokens": 1144222,
+        "completion_tokens": 32118972,
+        "estimated_rmb": 259.2402
+      },
+      "simula_call2": {
+        "processed": 3040,
+        "failed": 0,
+        "prompt_tokens": 1493542,
+        "completion_tokens": 1575711,
+        "estimated_rmb": 15.5928
+      },
+      "simula_repair": {
+        "processed": 201,
+        "failed": 76,
+        "prompt_tokens": 235522,
+        "completion_tokens": 1495855,
+        "estimated_rmb": 12.4379
+      },
+      "simula_gate": {
+        "processed": 2875,
+        "failed": 0,
+        "prompt_tokens": 4113240,
+        "completion_tokens": 229606,
+        "estimated_rmb": 10.0633
+      },
+      "naive_call1": {
+        "processed": 300,
+        "failed": 0,
+        "prompt_tokens": 84000,
+        "completion_tokens": 1891081,
+        "estimated_rmb": 15.2966
+      },
+      "naive_call2": {
+        "processed": 300,
+        "failed": 0,
+        "prompt_tokens": 110550,
+        "completion_tokens": 119156,
+        "estimated_rmb": 1.1743
+      },
+      "naive_repair": {
+        "processed": 3,
+        "failed": 1,
+        "prompt_tokens": 3032,
+        "completion_tokens": 26479,
+        "estimated_rmb": 0.2179
+      },
+      "naive_gate": {
+        "processed": 299,
+        "failed": 0,
+        "prompt_tokens": 332691,
+        "completion_tokens": 24301,
+        "estimated_rmb": 0.8598
+      }
+    },
+    "runtime": {
+      "1_simula_local_verify": {
+        "elapsed_sec": 168.069,
+        "peak_python_mb": 49.25
+      },
+      "2_naive_local_verify": {
+        "elapsed_sec": 11.11,
+        "peak_python_mb": 4.01
+      },
+      "3_postprocess": {
+        "elapsed_sec": 50.11,
+        "peak_python_mb": 59.59
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 # Stage 2: 可验证代码合成引擎（Simula + 盲写解耦 + 锁死单测自愈 + CuratorKIT 门控）实施计划
 
+> **Status:** ✅ COMPLETED (2026-11-30) — Task 0 ~ Task 8 及 Wave 2 正交扩容（`v2` 27 新叶子 × 18 场景）与双波次全局去重合并器（`wave_merger.py`）已全部按 TDD 实现并通过 `ruff` + 36 项离线 `pytest`。全量运行完成 Wave 1 (`3,200` 槽位 → `1,042` 条) + Naive (`300` 槽位 → `21` 条) + Wave 2 (`2,000` 槽位 → `1,028` 条，端到端留存率 `51.40%`，自愈后通过率 `98.20%`)，跨波次撞车 `0` 条，合并去污净入库 **`2,070` 条**并物理互不相交切分为 `verifiable_sft.jsonl` (`1,000` 条) 与 `verifiable_rl_pool.jsonl` (`1,070` 条)，正式消融报告已落盘 [reports/synthesis_ablation.md](../../../reports/synthesis_ablation.md)。
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 构建端到端可验证 Python 代码合成引擎 `src/synthesis/` 与 `scripts/run_synthesis.py`，支持 **100 槽位 Pilot 留存率标定 → 全量动态扩容**，串联 Simula 3×27 分类树（40% 跨分支 Mix，`10/45/45` 难度倾斜）、**盲写解耦双阶段生成**（Call 1 题面+单测，Call 2 隐藏单测盲写带解释参考解）、AST 反作弊审计、**物理锁死单测的隔离沙盒与 Round 1 自愈环**、CuratorKIT 低温 Fail-Closed 门控、跨 Stage 1 池去重 + EvalPlus 二次去污（严格不触碰 `LiveCodeBench`），并按分层随机将高纯度产出**100% 物理互不相交切分**为 `verifiable_sft.jsonl`（1,000 条）与 `verifiable_rl_pool.jsonl`（1,200+ 条），同步生成 `naive_baseline.jsonl`（300 条）与量化对比报告 `reports/synthesis_ablation.md`。
@@ -51,7 +52,7 @@ code-data-engine/
 - Modify: `src/common/async_llm.py`
 - Modify: `tests/test_async_llm.py`
 
-- [ ] **Step 1: 在 `tests/test_async_llm.py` 末尾追加跨批次累计预算熔断失败测试**
+- [x] **Step 1: 在 `tests/test_async_llm.py` 末尾追加跨批次累计预算熔断失败测试**
 
 ```python
 @pytest.mark.asyncio
@@ -82,12 +83,12 @@ async def test_async_runner_cumulative_budget_across_batches(tmp_path: Path) -> 
         )
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_async_llm.py -v`
 Expected: FAIL (`KeyError: 'cumulative_rmb'` / `BudgetExceededError` not raised on second batch).
 
-- [ ] **Step 3: 更新 `src/common/async_llm.py` 增加实例级累计账本**
+- [x] **Step 3: 更新 `src/common/async_llm.py` 增加实例级累计账本**
 
 在 `AsyncBatchLLMRunner.__init__` 中初始化：
 ```python
@@ -101,7 +102,7 @@ Expected: FAIL (`KeyError: 'cumulative_rmb'` / `BudgetExceededError` not raised 
 3. 按 `self.estimate_rmb(self.cumulative_prompt_tokens, self.cumulative_completion_tokens) > self.max_budget_rmb` 触发 `self._budget_tripped = True`；
 4. 返回字典保留 `"estimated_rmb"`（当前批次估算）并新增 `"cumulative_rmb": round(cumulative_rmb, 4)`。
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -125,7 +126,7 @@ git commit -m "feat(common): track cumulative RMB spend across run_batch calls f
 - Create: `src/synthesis/taxonomy_planner.py`
 - Test: `tests/test_taxonomy_planner.py`
 
-- [ ] **Step 1: 创建 `configs/synthesis.yaml` 与 `src/synthesis/__init__.py`**
+- [x] **Step 1: 创建 `configs/synthesis.yaml` 与 `src/synthesis/__init__.py`**
 
 `configs/synthesis.yaml`:
 ```yaml
@@ -181,7 +182,7 @@ postprocess:
 """Stage 2 verifiable code synthesis modules."""
 ```
 
-- [ ] **Step 2: 编写失败测试 `tests/test_taxonomy_planner.py`**
+- [x] **Step 2: 编写失败测试 `tests/test_taxonomy_planner.py`**
 
 ```python
 from __future__ import annotations
@@ -233,12 +234,12 @@ def test_naive_slots_and_pilot_slot_calibration() -> None:
     assert compute_recommended_slots(target_final=2200, pilot_retention_rate=0.0) == 2200 * 10
 ```
 
-- [ ] **Step 3: 运行测试验证失败**
+- [x] **Step 3: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_taxonomy_planner.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'src.synthesis.taxonomy_planner'`.
 
-- [ ] **Step 4: 实现 `src/synthesis/taxonomy_planner.py`**
+- [x] **Step 4: 实现 `src/synthesis/taxonomy_planner.py`**
 
 ```python
 from __future__ import annotations
@@ -379,7 +380,7 @@ def compute_recommended_slots(target_final: int, pilot_retention_rate: float, sa
     return min(math.ceil(target_final / pilot_retention_rate), target_final * safety_cap_multiplier)
 ```
 
-- [ ] **Step 5: 运行测试与 Lint 并提交**
+- [x] **Step 5: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -405,7 +406,7 @@ git commit -m "feat(synthesis): add Simula 3x27 taxonomy planner, naive baseline
 > - **Call 1（`build_problem_test_prompt`）**：根据 `SynthesisSlot` 生成 JSON `{"problem_statement": ..., "entry_point": ..., "unit_tests": ...}`；
 > - **Call 2（`build_blind_solution_prompt`）**：**严格只接收 `problem_statement` 与 `entry_point`，绝不包含 `unit_tests`**！要求模型输出“简短思路解释 + 标准 Markdown Python 代码块”（`reference_response`），并抽取纯代码作为 `reference_solution`。
 
-- [ ] **Step 1: 编写失败测试 `tests/test_generator.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_generator.py`**
 
 ```python
 from __future__ import annotations
@@ -493,12 +494,12 @@ def test_strip_only_toplevel_asserts_and_prompts_forbid_pytest() -> None:
     compile(cleaned, "<test>", "exec")
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_generator.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/generator.py`**
+- [x] **Step 3: 实现 `src/synthesis/generator.py`**
 
 ```python
 from __future__ import annotations
@@ -628,7 +629,7 @@ def parse_blind_solution_response(raw_text: str | None) -> dict[str, str] | None
     return {"reference_response": raw_text.strip(), "reference_solution": cleaned_code}
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -650,7 +651,7 @@ git commit -m "feat(synthesis): add blind-decoupled two-stage prompt builder and
 - Create: `src/synthesis/ast_auditor.py`
 - Test: `tests/test_ast_auditor.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_ast_auditor.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_ast_auditor.py`**
 
 ```python
 from __future__ import annotations
@@ -702,12 +703,12 @@ def test_ast_auditor_blocks_tautology_duplicates_missing_ep_and_dangerous_calls(
     assert any("pytest" in r for r in r5["reasons"])
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_ast_auditor.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/ast_auditor.py`**
+- [x] **Step 3: 实现 `src/synthesis/ast_auditor.py`**
 
 ```python
 from __future__ import annotations
@@ -821,7 +822,7 @@ def audit_synthesis_code(
     return {"passed": len(dedup_reasons) == 0, "assert_count": assert_count, "reasons": dedup_reasons}
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -843,7 +844,7 @@ git commit -m "feat(synthesis): add AST anti-cheat auditor for entry_point, asse
 - Create: `src/synthesis/sandbox_runner.py`
 - Test: `tests/test_sandbox_runner.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_sandbox_runner.py`（使用 `timeout_sec=0.5` 确保 `< 5s`）**
+- [x] **Step 1: 编写失败测试 `tests/test_sandbox_runner.py`（使用 `timeout_sec=0.5` 确保 `< 5s`）**
 
 ```python
 from __future__ import annotations
@@ -884,12 +885,12 @@ def test_sandbox_batch_runner_preserves_order() -> None:
     assert results["id_2"].error_type == "AssertionError"
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_sandbox_runner.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/sandbox_runner.py`**
+- [x] **Step 3: 实现 `src/synthesis/sandbox_runner.py`**
 
 ```python
 from __future__ import annotations
@@ -981,7 +982,7 @@ def run_batch_in_sandbox(
     return results
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -1005,7 +1006,7 @@ git commit -m "feat(synthesis): add parameterized isolated -I subprocess sandbox
 
 > **防改卷作弊核心契约**：Round 1 自愈时，哪怕模型输出里自作主张附带了被改松的 `assert` 语句，`apply_locked_test_repair` 也会通过 `strip_trailing_asserts` 将其剥离，并**代码级强制拼接原始 `record.unit_tests`** 执行复检；若仍失败则直接 Fail-Closed 拒收。
 
-- [ ] **Step 1: 编写失败测试 `tests/test_self_corrector.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_self_corrector.py`**
 
 ```python
 from __future__ import annotations
@@ -1070,12 +1071,12 @@ def test_self_corrector_heals_buggy_solution_and_locks_original_tests() -> None:
     assert "return x * 2" in res_fixed.reference_solution
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_self_corrector.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/self_corrector.py`**
+- [x] **Step 3: 实现 `src/synthesis/self_corrector.py`**
 
 ```python
 from __future__ import annotations
@@ -1168,7 +1169,7 @@ def apply_locked_test_repair(
     return record
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -1190,7 +1191,7 @@ git commit -m "feat(synthesis): add locked-test Round 1 traceback self-correctio
 - Create: `src/synthesis/quality_gate.py`
 - Test: `tests/test_quality_gate.py`
 
-- [ ] **Step 1: 编写失败测试 `tests/test_quality_gate.py`（锁定 Fail-Closed 行为）**
+- [x] **Step 1: 编写失败测试 `tests/test_quality_gate.py`（锁定 Fail-Closed 行为）**
 
 ```python
 from __future__ import annotations
@@ -1244,12 +1245,12 @@ def test_quality_gate_prompt_and_fail_closed_rules() -> None:
     assert evaluate_quality_gate_output(None, cfg)["passed"] is False
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_quality_gate.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/quality_gate.py`**
+- [x] **Step 3: 实现 `src/synthesis/quality_gate.py`**
 
 ```python
 from __future__ import annotations
@@ -1317,7 +1318,7 @@ def evaluate_quality_gate_output(raw_text: str | None, config: GateConfig) -> di
     }
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -1346,7 +1347,7 @@ git commit -m "feat(synthesis): add CuratorKIT temperature-0 Fail-Closed 4D qual
 > 4. 同时提供同口径对比工具 `compute_matched_pre_dedup_diversity`（门控后、去重前按相同样本数 `N` 对齐抽样），供 Simula 与 Naive Baseline 公平比较；
 > 5. 最后按 `difficulty` 分层抽样切分为 `verifiable_sft`（1,000 条）与 `verifiable_rl_pool`（剩余全部），代码级硬断言 **`set(sft_ids).isdisjoint(set(rl_ids))`**。
 
-- [ ] **Step 1: 编写失败测试 `tests/test_synthesis_postprocess.py`**
+- [x] **Step 1: 编写失败测试 `tests/test_synthesis_postprocess.py`**
 
 ```python
 from __future__ import annotations
@@ -1475,12 +1476,12 @@ def test_load_stage1_clean_embeddings_filters_dropped_ids_and_matched_diversity(
     assert sim_div > naive_div
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_synthesis_postprocess.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/postprocess.py`**
+- [x] **Step 3: 实现 `src/synthesis/postprocess.py`**
 
 ```python
 from __future__ import annotations
@@ -1712,7 +1713,7 @@ def run_synthesis_postprocess(
     return PostprocessResult(kept=final_kept, sft_records=sft_records, rl_records=rl_records, embeddings=final_embs, stats=stats)
 ```
 
-- [ ] **Step 4: 运行测试与 Lint 并提交**
+- [x] **Step 4: 运行测试与 Lint 并提交**
 
 Run:
 ```powershell
@@ -1735,7 +1736,7 @@ git commit -m "feat(synthesis): add cross-pool dedup, EvalPlus decontam, and dis
 - Create: `scripts/run_synthesis.py`
 - Test: `tests/test_synthesis_e2e_smoke.py`
 
-- [ ] **Step 1: 编写断网端到端冒烟测试 `tests/test_synthesis_e2e_smoke.py`（Mock LLM + 真实本地 `-I` 沙盒执行 + 报告校验）**
+- [x] **Step 1: 编写断网端到端冒烟测试 `tests/test_synthesis_e2e_smoke.py`（Mock LLM + 真实本地 `-I` 沙盒执行 + 报告校验）**
 
 ```python
 from __future__ import annotations
@@ -1858,12 +1859,12 @@ async def test_stage2_e2e_pilot_pipeline_with_real_sandbox(tmp_path: Path) -> No
     assert write_synthesis_ablation_report is not None
 ```
 
-- [ ] **Step 2: 运行测试验证失败**
+- [x] **Step 2: 运行测试验证失败**
 
 Run: `E:\Anaconda\envs\cde-data\python.exe -m pytest tests/test_synthesis_e2e_smoke.py -v`
 Expected: FAIL with `ModuleNotFoundError`.
 
-- [ ] **Step 3: 实现 `src/synthesis/report_writer.py` 与 `scripts/run_synthesis.py`**
+- [x] **Step 3: 实现 `src/synthesis/report_writer.py` 与 `scripts/run_synthesis.py`**
 
 `src/synthesis/report_writer.py`:
 ```python
@@ -2388,7 +2389,7 @@ if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 4: 运行全套测试与 Lint 并提交**
+- [x] **Step 4: 运行全套测试与 Lint 并提交**
 
 Run:
 ```powershell

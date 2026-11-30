@@ -1,0 +1,169 @@
+{
+  "stage": "stage1_curation",
+  "timestamp_utc": "2026-11-29T03:39:30.329922+00:00",
+  "git_commit": "ebddf03",
+  "config": {
+    "seed": 42,
+    "tokenizer_name": "Qwen/Qwen3-4B-Base",
+    "embedding_model": "BAAI/bge-small-en-v1.5",
+    "work_dir": "data/curated",
+    "report_dir": "reports",
+    "min_kept_after_curation": 4000,
+    "sources": [
+      {
+        "name": "code_alpaca",
+        "hf_path": "sahil2801/CodeAlpaca-20k",
+        "split": "train",
+        "sample_size": 20000,
+        "instruction_col": "instruction",
+        "input_col": "input",
+        "output_col": "output"
+      },
+      {
+        "name": "evol_instruct_code",
+        "hf_path": "nickrosh/Evol-Instruct-Code-80k-v1",
+        "split": "train",
+        "sample_size": 20000,
+        "instruction_col": "instruction",
+        "input_col": null,
+        "output_col": "output"
+      },
+      {
+        "name": "magicoder_oss",
+        "hf_path": "ise-uiuc/Magicoder-OSS-Instruct-75K",
+        "split": "train",
+        "sample_size": 20000,
+        "instruction_col": "problem",
+        "input_col": null,
+        "output_col": "solution"
+      }
+    ],
+    "exp1_raw_baseline_size": 8000,
+    "exp1_prime_raw_baseline_size": 2000,
+    "cleaning": {
+      "min_prompt_tokens": 10,
+      "min_response_tokens": 20,
+      "max_total_tokens": 2048,
+      "min_effective_code_lines": 3,
+      "max_line_5gram_dup_ratio": 0.35,
+      "audit_samples_per_rule": 10
+    },
+    "dedup": {
+      "minhash_num_perm": 256,
+      "minhash_shingle_k": 5,
+      "minhash_threshold": 0.8,
+      "semantic_threshold": 0.9,
+      "sensitivity_thresholds": [
+        0.85,
+        0.88,
+        0.9,
+        0.92,
+        0.95
+      ]
+    },
+    "classifier": {
+      "teacher_sample_size": 2000,
+      "api_base_url": "https://litellm.infox-med.com",
+      "api_model": "dfmodel",
+      "concurrency": 20,
+      "max_budget_rmb": 25.0,
+      "min_predicted_score": 2.5,
+      "drop_bottom_quantile": 0.3,
+      "cv_folds": 5
+    },
+    "decontamination": {
+      "ngram_n": 10,
+      "semantic_threshold": 0.85,
+      "sensitivity_thresholds": [
+        0.75,
+        0.8,
+        0.85,
+        0.9
+      ],
+      "top_k_audit": 15
+    }
+  },
+  "outputs": {
+    "raw_dirty_pool": {
+      "path": "data\\curated\\raw_dirty_pool.parquet",
+      "sha256": "c1dcb99f6422ddbf31f521938dd605f39a4e93e6a9a4e9e0cfa53ccb025dd081"
+    },
+    "raw_python_dirty_pool": {
+      "path": "data\\curated\\raw_python_dirty_pool.parquet",
+      "sha256": "dc2ca6738f3f00342a0dd0fbb0793f2708f2a17f64fbe8c6554e92ffb3ccec7e"
+    },
+    "real_clean_pool": {
+      "path": "data\\curated\\real_clean_pool.parquet",
+      "sha256": "dc86daad433c724e8680a00c5f108ed2364ad82bcd7fb4b21023ffbe6decf798"
+    },
+    "curation_funnel": {
+      "path": "reports\\curation_funnel.md",
+      "sha256": "7151583540d6fb826f78c8e5a3cab1bf9a11ee8e403d37f842ee1ddac5879206"
+    },
+    "dedup_report": {
+      "path": "reports\\dedup_report.md",
+      "sha256": "1ed36c403eb2a8a1a13859ff732d0daedea85e0faabacef83baf20b438bab3c6"
+    },
+    "classifier_distill": {
+      "path": "reports\\classifier_distill.md",
+      "sha256": "6d03a3df1071077ef566f79c3f361d2416475db1af9749c3897e152521cb9290"
+    },
+    "decontamination_report": {
+      "path": "reports\\decontamination_report.md",
+      "sha256": "69270bfa1b0f4cd9bacade935dba8317d21017e13978b5773c1d0098a9493da6"
+    }
+  },
+  "metrics": {
+    "dedup": {
+      "input_count": 24497,
+      "l1_exact_dropped": 0,
+      "l2_minhash_dropped": 1916,
+      "l3_semantic_dropped": 3624,
+      "kept_count": 18957,
+      "diversity_before_l3": 0.1385,
+      "diversity_after_l3": 0.1571
+    },
+    "classifier": {
+      "labeled_count": 2000,
+      "unlabeled_count": 16957,
+      "backend": "LightGBM+TFIDF_SVD",
+      "spearman": 0.4054,
+      "expected_real_spearman_range": "0.45~0.65 (discrete 0-5 teacher labels)",
+      "mae": 1.0504,
+      "binary_f1": 0.5023,
+      "threshold_used": 2.5,
+      "kept_count": 12281,
+      "dropped_count": 6676
+    },
+    "decontam": {
+      "input_count": 12281,
+      "benchmark_count": 542,
+      "ngram_hits": 62,
+      "semantic_only_hits": 349,
+      "total_contaminated": 411,
+      "kept_count": 11870
+    },
+    "runtime": {
+      "1_load_sources": {
+        "elapsed_sec": 79.233,
+        "peak_python_mb": 696.26
+      },
+      "2_cleaning_funnel": {
+        "elapsed_sec": 96.241,
+        "peak_python_mb": 205.01
+      },
+      "3_three_stage_dedup": {
+        "elapsed_sec": 2375.492,
+        "peak_python_mb": 457.17
+      },
+      "4_distill_classifier": {
+        "elapsed_sec": 1748.161,
+        "peak_python_mb": 152.43
+      },
+      "5_evalplus_decontam": {
+        "elapsed_sec": 30.189,
+        "peak_python_mb": 55.4
+      }
+    }
+  }
+}
