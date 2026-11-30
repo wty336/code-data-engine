@@ -113,6 +113,8 @@ def main() -> None:
             report_dir / "stage3_sanity_check.md",
             results=sanity_results,
             recommended_max_steps=int(build_summary["recommended_unified_max_steps"]),
+            max_seq_len=sc_cfg.max_seq_len,
+            max_truncation_rate=sc_cfg.max_truncation_rate,
         )
 
     write_manifest(

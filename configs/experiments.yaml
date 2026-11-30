@@ -26,10 +26,10 @@ general_mix:
   fallback_dataset: "HuggingFaceH4/ultrachat_200k"
 
 sft_arms:
-  cutoff_len: 2048
+  cutoff_len: 3072
   effective_batch_size: 16
   target_epochs_for_budget: 3.0
-  unified_max_steps: 150
+  unified_max_steps: 61
   exp1_dirty_8k_code_size: 8000
   exp1_prime_code_size: 2000
   exp2a_clean_code_size: 2000
@@ -37,7 +37,7 @@ sft_arms:
   exp2b_synth_code_size: 1000
 
 sanity_check:
-  max_seq_len: 2048
+  max_seq_len: 3072
   max_truncation_rate: 0.02
   im_start_token: "<|im_start|>"
   im_end_token: "<|im_end|>"

@@ -183,10 +183,20 @@ def run_blocking_sanity_check(
     }
 
 
-def write_sanity_check_report(report_path: Path, results: list[dict[str, Any]], recommended_max_steps: int) -> Path:
+def write_sanity_check_report(
+    report_path: Path,
+    results: list[dict[str, Any]],
+    recommended_max_steps: int,
+    max_seq_len: int = 2048,
+    max_truncation_rate: float = 0.02,
+) -> Path:
     lines = [
         "# Stage 3a 入训前 Token 级 Sanity Check 体检报告\n",
-        "> 校验基座：`Qwen/Qwen3-4B-Base` | 模板：非思考 ChatML (`template: qwen`) | 阻断条件：无重复 BOS、Prompt Loss Mask=`-100`、`<|im_end|>` 单 Token 监督、`P99 <= 2048` 且截断率 `< 2%`。\n",
+        (
+            f"> 校验基座：`Qwen/Qwen3-4B-Base` | 模板：非思考 ChatML (`template: qwen`) | "
+            f"阻断条件：无重复 BOS、Prompt Loss Mask=`-100`、`<|im_end|>` 单 Token 监督、"
+            f"`P99 <= {max_seq_len}` 且截断率 `< {max_truncation_rate:.0%}`。\n"
+        ),
         "| 实验臂 | 样本数 | 重复 BOS | Prompt Mask (`-100`) | `<|im_end|>` 监督 | P50 / P95 / P99 (tokens) | 截断数 (截断率) | 状态 |",
         "| :--- | ---: | ---: | ---: | ---: | :---: | ---: | :---: |",
     ]
@@ -199,7 +209,7 @@ def write_sanity_check_report(report_path: Path, results: list[dict[str, Any]], 
     lines.extend(
         [
             "",
-            f"- **同 Token 预算对齐建议统一 `max_steps`**（`Exp 1'` / `Exp 2a` / `Exp 2b`，`packing=true, cutoff_len=2048, eff_bs=16, 3 epochs`）：**`{recommended_max_steps}`**",
+            f"- **同 Token 预算对齐建议统一 `max_steps`**（`Exp 1'` / `Exp 2a` / `Exp 2b`，`packing=true, cutoff_len={max_seq_len}, eff_bs=16, 3 epochs`）：**`{recommended_max_steps}`**",
         ]
     )
     report_path.parent.mkdir(parents=True, exist_ok=True)
