@@ -7,6 +7,7 @@ import pytest
 from src.training.trl_utils import (
     QWEN_NO_THINK_CHAT_TEMPLATE,
     TRLCompatError,
+    assert_sft_bypass_active,
     build_compatible_dpo_kwargs,
     build_compatible_sft_kwargs,
     configure_chatml_tokenizer,
@@ -117,6 +118,20 @@ def test_sft_kwargs_use_legacy_dataset_kwargs_on_old_trl() -> None:
     extra, path_label = resolve_sft_skip_prepare(kwargs, trainer_params={"model", "args", "train_dataset"})
     assert extra == {}
     assert path_label == "config.dataset_kwargs"
+
+    class Args017:
+        dataset_kwargs = kwargs["dataset_kwargs"]
+
+    assert_sft_bypass_active(Args017(), "config.dataset_kwargs")
+
+    class BrokenArgs:
+        skip_prepare_dataset = False
+        dataset_kwargs = None
+
+    with pytest.raises(TRLCompatError):
+        assert_sft_bypass_active(BrokenArgs(), "config")
+    with pytest.raises(TRLCompatError):
+        assert_sft_bypass_active(BrokenArgs(), "config.dataset_kwargs")
 
 
 def test_sft_kwargs_convert_warmup_ratio_to_steps_when_ratio_is_gone() -> None:

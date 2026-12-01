@@ -14,6 +14,7 @@ from src.common.repro import set_seed
 from src.training.trl_utils import (
     ChatMLPaddingCollator,
     TRLCompatError,
+    assert_sft_bypass_active,
     build_compatible_sft_kwargs,
     configure_chatml_tokenizer,
     pack_chatml_sft_rows,
@@ -120,6 +121,7 @@ def main() -> None:
 
     # Hard evidence that the pre-tokenized path actually took effect. Without these three checks a
     # silent API drift turns the packed prompt=-100 dataset into something SFTTrainer re-tokenizes.
+    assert_sft_bypass_active(trainer.args, skip_prepare_path)
     observed_columns = list(trainer.train_dataset.column_names)
     if observed_columns != EXPECTED_TRAIN_COLUMNS:
         raise TRLCompatError(

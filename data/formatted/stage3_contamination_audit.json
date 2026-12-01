@@ -6,66 +6,91 @@
     "solution_10gram_hits": 200,
     "any_10gram_hits": 236,
     "any_hit_rate": 0.0295,
+    "bucket_10_14": 161,
+    "bucket_15_24": 75,
+    "bucket_ge_25": 0,
+    "max_shared_run": 24,
+    "max_examples": 10,
     "examples": [
       {
-        "sample_id": "code_alpaca_006900",
+        "sample_id": "evol_instruct_code_004799",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/18"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_014152",
+        "sample_id": "evol_instruct_code_005488",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_005783",
+        "sample_id": "evol_instruct_code_009269",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_015010",
+        "sample_id": "evol_instruct_code_010906",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_017496",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_011658",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/55",
+        "max_shared_run": 22,
+        "matched_ngram": "n 2 return 1 a b 1 1 for _ in range 3 n 1 a b b a b return b"
+      },
+      {
+        "sample_id": "evol_instruct_code_002072",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_002414",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_003926",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
         "sample_id": "evol_instruct_code_004877",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
-      },
-      {
-        "sample_id": "evol_instruct_code_006979",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "",
-        "solution_hit": "733"
-      },
-      {
-        "sample_id": "magicoder_oss_008397",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "HumanEval/20",
-        "solution_hit": "306"
-      },
-      {
-        "sample_id": "evol_instruct_code_014178",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "HumanEval/90",
-        "solution_hit": ""
-      },
-      {
-        "sample_id": "code_alpaca_012236",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "",
-        "solution_hit": "721"
-      },
-      {
-        "sample_id": "evol_instruct_code_007689",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "",
-        "solution_hit": "67"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       }
     ]
   },
@@ -76,66 +101,91 @@
     "solution_10gram_hits": 59,
     "any_10gram_hits": 72,
     "any_hit_rate": 0.0306,
+    "bucket_10_14": 43,
+    "bucket_15_24": 29,
+    "bucket_ge_25": 0,
+    "max_shared_run": 24,
+    "max_examples": 10,
     "examples": [
       {
-        "sample_id": "evol_instruct_code_000494",
+        "sample_id": "evol_instruct_code_005488",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/129"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_002072",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_002414",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_003926",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
+      },
+      {
+        "sample_id": "evol_instruct_code_005092",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
         "sample_id": "evol_instruct_code_005783",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "code_alpaca_019282",
+        "sample_id": "evol_instruct_code_013075",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "245"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_005488",
+        "sample_id": "code_alpaca_004484",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "239",
+        "max_shared_run": 17,
+        "matched_ngram": "in range m 1 for i in range m 1 for j in range n 1 if"
       },
       {
-        "sample_id": "magicoder_oss_012291",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "HumanEval/20",
-        "solution_hit": ""
-      },
-      {
-        "sample_id": "evol_instruct_code_004356",
+        "sample_id": "evol_instruct_code_009173",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "296"
+        "solution_hit": "564",
+        "max_shared_run": 17,
+        "matched_ngram": "for i in range n for j in range i 1 n if arr i arr j"
       },
       {
-        "sample_id": "evol_instruct_code_012967",
+        "sample_id": "evol_instruct_code_011923",
         "origin": "raw_dirty_python",
         "prompt_hit": "",
-        "solution_hit": "564"
-      },
-      {
-        "sample_id": "magicoder_oss_008397",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "HumanEval/20",
-        "solution_hit": "306"
-      },
-      {
-        "sample_id": "evol_instruct_code_007737",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "",
-        "solution_hit": "67"
-      },
-      {
-        "sample_id": "evol_instruct_code_005444",
-        "origin": "raw_dirty_python",
-        "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "564",
+        "max_shared_run": 17,
+        "matched_ngram": "for i in range n for j in range i 1 n if arr i arr j"
       }
     ]
   },
@@ -146,66 +196,91 @@
     "solution_10gram_hits": 37,
     "any_10gram_hits": 37,
     "any_hit_rate": 0.0157,
+    "bucket_10_14": 20,
+    "bucket_15_24": 17,
+    "bucket_ge_25": 0,
+    "max_shared_run": 24,
+    "max_examples": 10,
     "examples": [
       {
         "sample_id": "evol_instruct_code_009269",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "code_alpaca_001728",
+        "sample_id": "evol_instruct_code_002910",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/109"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_003217",
+        "sample_id": "evol_instruct_code_010301",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "evol_instruct_code_018413",
+        "sample_id": "evol_instruct_code_013619",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "magicoder_oss_003059",
+        "sample_id": "evol_instruct_code_013900",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "564"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "code_alpaca_000100",
+        "sample_id": "code_alpaca_006588",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "296"
+        "solution_hit": "296",
+        "max_shared_run": 19,
+        "matched_ngram": "for i in range len arr for j in range i 1 len arr if arr i arr j"
       },
       {
-        "sample_id": "code_alpaca_009943",
+        "sample_id": "code_alpaca_012413",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/132"
+        "solution_hit": "296",
+        "max_shared_run": 19,
+        "matched_ngram": "for i in range len arr for j in range i 1 len arr if arr i arr j"
+      },
+      {
+        "sample_id": "code_alpaca_017429",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "296",
+        "max_shared_run": 19,
+        "matched_ngram": "for i in range len arr for j in range i 1 len arr if arr i arr j"
       },
       {
         "sample_id": "evol_instruct_code_004672",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "296"
+        "solution_hit": "296",
+        "max_shared_run": 19,
+        "matched_ngram": "for i in range len arr for j in range i 1 len arr if arr i arr j"
       },
       {
-        "sample_id": "evol_instruct_code_012871",
+        "sample_id": "evol_instruct_code_003286",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "245"
-      },
-      {
-        "sample_id": "evol_instruct_code_004973",
-        "origin": "real_clean",
-        "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "3",
+        "max_shared_run": 15,
+        "matched_ngram": "for i in range 2 int math sqrt n 1 if n i 0 return"
       }
     ]
   },
@@ -216,66 +291,200 @@
     "solution_10gram_hits": 39,
     "any_10gram_hits": 39,
     "any_hit_rate": 0.0166,
+    "bucket_10_14": 30,
+    "bucket_15_24": 9,
+    "bucket_ge_25": 0,
+    "max_shared_run": 24,
+    "max_examples": 10,
     "examples": [
       {
         "sample_id": "evol_instruct_code_009269",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 24,
+        "matched_ngram": "num if num 1 return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "synth_w2_01048",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "306"
-      },
-      {
-        "sample_id": "code_alpaca_013231",
+        "sample_id": "evol_instruct_code_002910",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
-        "sample_id": "synth_w2_01780",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "9"
-      },
-      {
-        "sample_id": "synth_02835",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "592"
-      },
-      {
-        "sample_id": "synth_02565",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "HumanEval/124"
-      },
-      {
-        "sample_id": "synth_w2_01129",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "HumanEval/39"
-      },
-      {
-        "sample_id": "synth_w2_01762",
-        "origin": "verifiable_sft",
-        "prompt_hit": "",
-        "solution_hit": "721"
-      },
-      {
-        "sample_id": "evol_instruct_code_018413",
+        "sample_id": "evol_instruct_code_013619",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "605"
+        "solution_hit": "605",
+        "max_shared_run": 20,
+        "matched_ngram": "return false for i in range 2 int math sqrt num 1 if num i 0 return false return true"
       },
       {
         "sample_id": "code_alpaca_017429",
         "origin": "real_clean",
         "prompt_hit": "",
-        "solution_hit": "245"
+        "solution_hit": "296",
+        "max_shared_run": 19,
+        "matched_ngram": "for i in range len arr for j in range i 1 len arr if arr i arr j"
+      },
+      {
+        "sample_id": "synth_w2_01129",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/39",
+        "max_shared_run": 17,
+        "matched_ngram": "x pow a d n if x 1 or x n 1 continue for _ in range"
+      },
+      {
+        "sample_id": "evol_instruct_code_004042",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "3",
+        "max_shared_run": 15,
+        "matched_ngram": "for i in range 2 int math sqrt n 1 if n i 0 return"
+      },
+      {
+        "sample_id": "evol_instruct_code_008336",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "3",
+        "max_shared_run": 15,
+        "matched_ngram": "for i in range 2 int math sqrt n 1 if n i 0 return"
+      },
+      {
+        "sample_id": "evol_instruct_code_009224",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "3",
+        "max_shared_run": 15,
+        "matched_ngram": "for i in range 2 int math sqrt n 1 if n i 0 return"
+      },
+      {
+        "sample_id": "evol_instruct_code_018413",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "3",
+        "max_shared_run": 15,
+        "matched_ngram": "for i in range 2 int math sqrt n 1 if n i 0 return"
+      },
+      {
+        "sample_id": "evol_instruct_code_000147",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605",
+        "max_shared_run": 14,
+        "matched_ngram": "for i in range 2 int math sqrt num 1 if num i 0"
+      }
+    ]
+  },
+  {
+    "arm": "general_350_clean",
+    "total_rows": 350,
+    "prompt_10gram_hits": 0,
+    "solution_10gram_hits": 0,
+    "any_10gram_hits": 0,
+    "any_hit_rate": 0.0,
+    "bucket_10_14": 0,
+    "bucket_15_24": 0,
+    "bucket_ge_25": 0,
+    "max_shared_run": 0,
+    "max_examples": 10,
+    "examples": []
+  },
+  {
+    "arm": "verifiable_sft",
+    "total_rows": 1000,
+    "prompt_10gram_hits": 0,
+    "solution_10gram_hits": 20,
+    "any_10gram_hits": 20,
+    "any_hit_rate": 0.02,
+    "bucket_10_14": 19,
+    "bucket_15_24": 1,
+    "bucket_ge_25": 0,
+    "max_shared_run": 17,
+    "max_examples": 10,
+    "examples": [
+      {
+        "sample_id": "synth_w2_01129",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/39",
+        "max_shared_run": 17,
+        "matched_ngram": "x pow a d n if x 1 or x n 1 continue for _ in range"
+      },
+      {
+        "sample_id": "synth_01095",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247",
+        "max_shared_run": 13,
+        "matched_ngram": "dp 0 n for _ in range n for i in range n"
+      },
+      {
+        "sample_id": "synth_w2_01695",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "564",
+        "max_shared_run": 13,
+        "matched_ngram": "for i in range n for j in range i 1 n if"
+      },
+      {
+        "sample_id": "synth_01743",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "564",
+        "max_shared_run": 12,
+        "matched_ngram": "for i in range n for j in range i 1 n"
+      },
+      {
+        "sample_id": "synth_02554",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "592",
+        "max_shared_run": 12,
+        "matched_ngram": "1 for i in range 1 n 1 for j in range"
+      },
+      {
+        "sample_id": "synth_w2_00291",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247",
+        "max_shared_run": 12,
+        "matched_ngram": "0 n for _ in range n for i in range n"
+      },
+      {
+        "sample_id": "synth_w2_01746",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247",
+        "max_shared_run": 12,
+        "matched_ngram": "0 n for _ in range n for i in range n"
+      },
+      {
+        "sample_id": "synth_w2_01762",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "721",
+        "max_shared_run": 12,
+        "matched_ngram": "0 for _ in range n 1 for _ in range n"
+      },
+      {
+        "sample_id": "synth_w2_00319",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "306",
+        "max_shared_run": 11,
+        "matched_ngram": "0 for _ in range n for _ in range n"
+      },
+      {
+        "sample_id": "synth_w2_01048",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "306",
+        "max_shared_run": 11,
+        "matched_ngram": "for _ in range n for i in range n if"
       }
     ]
   },
@@ -286,66 +495,91 @@
     "solution_10gram_hits": 19,
     "any_10gram_hits": 19,
     "any_hit_rate": 0.0178,
+    "bucket_10_14": 18,
+    "bucket_15_24": 1,
+    "bucket_ge_25": 0,
+    "max_shared_run": 16,
+    "max_examples": 10,
     "examples": [
       {
-        "sample_id": "synth_w2_00306",
+        "sample_id": "synth_w2_01453",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "9"
+        "solution_hit": "HumanEval/39",
+        "max_shared_run": 16,
+        "matched_ngram": "n if x 1 or x n 1 continue for _ in range r 1 x"
       },
       {
-        "sample_id": "synth_01360",
+        "sample_id": "synth_02944",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/129"
-      },
-      {
-        "sample_id": "synth_w2_01634",
-        "origin": "",
-        "prompt_hit": "",
-        "solution_hit": "247"
+        "solution_hit": "247",
+        "max_shared_run": 14,
+        "matched_ngram": "n for _ in range n for i in range n 1 1 1"
       },
       {
         "sample_id": "synth_w2_01577",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "239"
+        "solution_hit": "239",
+        "max_shared_run": 14,
+        "matched_ngram": "n 1 for _ in range m 1 for i in range m 1"
       },
       {
         "sample_id": "synth_02416",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "247"
-      },
-      {
-        "sample_id": "synth_02955",
-        "origin": "",
-        "prompt_hit": "",
-        "solution_hit": "247"
+        "solution_hit": "247",
+        "max_shared_run": 13,
+        "matched_ngram": "dp 0 n for _ in range n for i in range n"
       },
       {
         "sample_id": "synth_w2_00382",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "247"
+        "solution_hit": "247",
+        "max_shared_run": 13,
+        "matched_ngram": "for _ in range n for i in range n 1 1 1"
       },
       {
-        "sample_id": "synth_w2_01955",
+        "sample_id": "synth_w2_00854",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "592"
+        "solution_hit": "564",
+        "max_shared_run": 13,
+        "matched_ngram": "for i in range n for j in range i 1 n if"
       },
       {
-        "sample_id": "synth_w2_01574",
+        "sample_id": "synth_01326",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/129"
+        "solution_hit": "247",
+        "max_shared_run": 12,
+        "matched_ngram": "dp i j max dp i 1 j dp i j 1"
       },
       {
-        "sample_id": "synth_w2_01453",
+        "sample_id": "synth_w2_00283",
         "origin": "",
         "prompt_hit": "",
-        "solution_hit": "HumanEval/39"
+        "solution_hit": "247",
+        "max_shared_run": 12,
+        "matched_ngram": "0 n for _ in range n for i in range n"
+      },
+      {
+        "sample_id": "synth_w2_00307",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "564",
+        "max_shared_run": 12,
+        "matched_ngram": "for i in range n for j in range i 1 n"
+      },
+      {
+        "sample_id": "synth_w2_00855",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "306",
+        "max_shared_run": 12,
+        "matched_ngram": "0 for _ in range n for _ in range n for"
       }
     ]
   }
