@@ -175,7 +175,10 @@ def load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
     results = data.get("results", {})
     for key, val in results.items():
         if key.startswith(task_prefix) and isinstance(val, dict):
-            for metric_key in ("exact_match,strict-match", "exact_match,flexible-extract", "acc,none", "acc"):
+            # flexible-extract first: an SFT model on code data stops emitting the "#### N"
+            # terminator, so strict-match scores 0.54 where flexible scores 0.77 on the same
+            # generations. Preferring strict would report a 30pp "forgetting" that is pure format.
+            for metric_key in ("exact_match,flexible-extract", "exact_match,strict-match", "acc,none", "acc"):
                 if metric_key in val:
                     return float(val[metric_key])
     return None
