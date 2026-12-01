@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from types import SimpleNamespace
 
 import pytest
 
@@ -228,9 +229,19 @@ def test_real_trl_signatures_honour_the_contract_when_trl_is_installed() -> None
         set(inspect.signature(SFTConfig.__init__).parameters),
         set(inspect.signature(SFTTrainer.__init__).parameters),
     )
-    assert sft_kwargs.get("skip_prepare_dataset") is True or "skip_prepare_dataset" in inspect.signature(
-        SFTTrainer.__init__
-    ).parameters
+    # On trl 0.18.2 the flag lives in config.dataset_kwargs rather than on SFTTrainer.__init__, so
+    # assert the resolver picked a real path and that assert_sft_bypass_active accepts it there.
+    _, where = resolve_sft_skip_prepare(
+        sft_kwargs, set(inspect.signature(SFTTrainer.__init__).parameters)
+    )
+    assert where in {"config", "config.dataset_kwargs", "trainer", "trainer.dataset_kwargs"}
+    assert_sft_bypass_active(
+        SimpleNamespace(
+            skip_prepare_dataset=sft_kwargs.get("skip_prepare_dataset", False),
+            dataset_kwargs=sft_kwargs.get("dataset_kwargs") or {},
+        ),
+        where,
+    )
     assert sft_kwargs.get("warmup_steps", 0) > 0 or sft_kwargs.get("warmup_ratio", 0) > 0, trl.__version__
 
     grpo_kwargs = build_compatible_grpo_kwargs(

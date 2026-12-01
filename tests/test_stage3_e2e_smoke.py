@@ -31,12 +31,17 @@ def test_train_configs_yaml_validity_and_unified_max_steps() -> None:
     loaded = {fn: yaml.safe_load((root / fn).read_text(encoding="utf-8")) for fn in expected_files}
 
     # Verify causal alignment across Exp 1' / Exp 2a / Exp 2b
+    # All four SFT arms share one 70-step token budget, so data composition is the only variable.
     sft_steps = {
-        loaded["a800_sft_exp1_prime_dirty2k.yaml"]["max_steps"],
-        loaded["a800_sft_exp2a_clean2k.yaml"]["max_steps"],
-        loaded["a800_sft_exp2b_mix2k.yaml"]["max_steps"],
+        loaded[fn]["max_steps"]
+        for fn in (
+            "a800_sft_exp1_dirty8k.yaml",
+            "a800_sft_exp1_prime_dirty2k.yaml",
+            "a800_sft_exp2a_clean2k.yaml",
+            "a800_sft_exp2b_mix2k.yaml",
+        )
     }
-    assert len(sft_steps) == 1
+    assert sft_steps == {70}
     for fn in (
         "a800_sft_exp1_dirty8k.yaml",
         "a800_sft_exp1_prime_dirty2k.yaml",
@@ -56,10 +61,13 @@ def test_train_configs_yaml_validity_and_unified_max_steps() -> None:
     assert dpo["max_length"] == 3072
 
     # Verify Exp 1 preserves equal-step checkpoint (70) while running 2.0 epochs upper bound
+    # Exp 1 now shares the equal-token budget instead of running a free 2.0 epochs, and 70 packed
+    # steps is ~one full pass over the 8000-row dirty pool, so no dirty sample is left unseen.
     exp1 = loaded["a800_sft_exp1_dirty8k.yaml"]
-    assert exp1["num_train_epochs"] == 2.0
-    assert exp1["save_steps"] == 70
-    assert exp1["save_total_limit"] == 3
+    assert exp1["max_steps"] == 70
+    assert "num_train_epochs" not in exp1
+    assert exp1["save_steps"] == 35
+    assert exp1["save_total_limit"] == 2
 
     # Verify GRPO filtered vs random share identical max_steps and pure binary reward
     gf = loaded["a800_grpo_exp3b_filtered.yaml"]
