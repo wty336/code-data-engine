@@ -9,6 +9,7 @@ import yaml
 from src.common.io import read_jsonl
 from src.common.repro import set_seed
 from src.evaluation.grpo_reward import build_compatible_grpo_kwargs, make_trl_reward_fn
+from src.training.trl_utils import configure_chatml_tokenizer
 
 
 def main() -> None:
@@ -29,12 +30,7 @@ def main() -> None:
     rows = read_jsonl(Path(cfg["dataset_path"]))
     dataset = Dataset.from_list(rows)
 
-    tokenizer = AutoTokenizer.from_pretrained(str(cfg["model_name_or_path"]), trust_remote_code=False)
-    # Qwen3-4B-Base defaults eos_token to <|endoftext|>; enforce ChatML <|im_end|> so GRPO rollout stops cleanly
-    if "<|im_end|>" in tokenizer.get_vocab():
-        tokenizer.eos_token = "<|im_end|>"
-    if tokenizer.pad_token is None:
-        tokenizer.pad_token = "<|endoftext|>" if "<|endoftext|>" in tokenizer.get_vocab() else tokenizer.eos_token
+    tokenizer = configure_chatml_tokenizer(AutoTokenizer.from_pretrained(str(cfg["model_name_or_path"]), trust_remote_code=False))
 
     peft_config = LoraConfig(
         r=int(cfg.get("lora_r", 32)),

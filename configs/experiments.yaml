@@ -29,7 +29,7 @@ sft_arms:
   cutoff_len: 3072
   effective_batch_size: 16
   target_epochs_for_budget: 3.0
-  unified_max_steps: 61
+  unified_max_steps: 70
   exp1_dirty_8k_code_size: 8000
   exp1_prime_code_size: 2000
   exp2a_clean_code_size: 2000

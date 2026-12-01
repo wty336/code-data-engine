@@ -1,32 +1,22 @@
 model_name_or_path: Qwen/Qwen3-4B-Base
-stage: sft
-do_train: true
-finetuning_type: lora
-lora_rank: 32
+dataset_path: data/formatted/exp2b_mix_2k.jsonl
+output_dir: checkpoints/exp2b_mix_2k_s42
+seed: 42
+
+lora_r: 32
 lora_alpha: 64
 lora_dropout: 0.05
-lora_target: all
+target_modules: all-linear
 
-dataset_dir: data/formatted
-dataset: exp2b_mix_2k
-template: qwen
-cutoff_len: 3072
-packing: true
-overwrite_cache: true
-preprocessing_num_workers: 8
-
-output_dir: checkpoints/exp2b_mix_2k_s42
-logging_steps: 10
-save_steps: 30
-plot_loss: true
-overwrite_output_dir: true
-
+max_seq_len: 3072
 per_device_train_batch_size: 4
 gradient_accumulation_steps: 4
 learning_rate: 1.0e-4
-max_steps: 61
+max_steps: 70
 lr_scheduler_type: cosine
 warmup_ratio: 0.05
 bf16: true
-seed: 42
-report_to: none
+gradient_checkpointing: true
+logging_steps: 5
+save_steps: 35
+save_total_limit: 2

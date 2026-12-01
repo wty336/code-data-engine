@@ -41,17 +41,29 @@ def test_train_configs_yaml_validity_and_unified_max_steps() -> None:
         "a800_sft_exp2a_clean2k.yaml",
         "a800_sft_exp2b_mix2k.yaml",
     ):
-        assert loaded[fn]["template"] == "qwen"
         assert loaded[fn]["bf16"] is True
-        assert loaded[fn]["lora_rank"] == 32
+        assert loaded[fn]["lora_r"] == 32
         assert loaded[fn]["lora_alpha"] == 64
+        assert loaded[fn]["max_seq_len"] == 3072
+        assert str(loaded[fn]["dataset_path"]).startswith("data/formatted/")
+
+    dpo = loaded["a800_dpo_exp3a_onpolicy.yaml"]
+    assert dpo["bf16"] is True
+    assert dpo["beta"] == 0.1
+    assert dpo["lora_r"] == 32
+    assert dpo["max_length"] == 3072
 
     # Verify GRPO filtered vs random share identical max_steps and pure binary reward
     gf = loaded["a800_grpo_exp3b_filtered.yaml"]
     gr = loaded["a800_grpo_exp3b_random.yaml"]
     assert gf["max_steps"] == gr["max_steps"]
     assert gf["pass_reward"] == 1.0 and gf["format_reward"] == 0.1
-    assert (root / "run_a800_pipeline.sh").exists()
+    pipeline_sh = (root / "run_a800_pipeline.sh").read_text(encoding="utf-8")
+    assert "llamafactory-cli" not in pipeline_sh
+    assert "scripts/run_sft.py" in pipeline_sh
+    assert "scripts/run_dpo.py" in pipeline_sh
+    assert "scripts/run_grpo.py" in pipeline_sh
+    assert "scripts/merge_lora.py" in pipeline_sh
 
 
 def test_stage3_full_offline_smoke_pipeline(tmp_path: Path) -> None:
