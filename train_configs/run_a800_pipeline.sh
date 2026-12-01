@@ -21,6 +21,8 @@ RESUME="${RESUME:-0}"
 FORCE="${FORCE:-0}"
 SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-0}"
 FEWSHOT_MULTITURN="${FEWSHOT_MULTITURN:-auto}"  # auto | 1 | 0
+MIN_FREE_GB="${MIN_FREE_GB:-120}"
+MIN_FREE_GB_SMOKE="${MIN_FREE_GB_SMOKE:-15}"
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
 MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
@@ -70,7 +72,7 @@ run_preflight() {
     echo "[Skip] SKIP_PREFLIGHT=1"
     return 0
   fi
-  python scripts/preflight.py --min-free-gb 120 "${extra[@]}"
+  python scripts/preflight.py --min-free-gb "${MIN_FREE_GB}" "${extra[@]}"
 }
 
 merge_lora() {
@@ -169,6 +171,17 @@ eval_model_full() {
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/mmlu"
   touch "${out_dir}/.done"
+  # ~8 GiB per merged bf16 arm. Drop it once eval is done so 10 arms never need 80 GiB at once.
+  # Only *_merged dirs are eligible (LoRA adapters and the exp0 anchor symlinks must survive), and
+  # MERGED_BASE is kept because [4/6]-[6/6] still merge on top of it.
+  case "${model_dir}" in
+    *_merged)
+      if [ "${KEEP_MERGED:-0}" != "1" ] && [ "${model_dir}" != "${MERGED_BASE}" ]; then
+        rm -rf -- "${model_dir}"
+        echo "[cleanup] freed ${model_dir}" >&2
+      fi
+      ;;
+  esac
 }
 
 # ======================================================================================
@@ -176,7 +189,7 @@ eval_model_full() {
 # ======================================================================================
 if [ "${SMOKE}" = "1" ]; then
   step_banner "SMOKE [0/4] pre-flight"
-  run_preflight
+  MIN_FREE_GB="${MIN_FREE_GB_SMOKE}" run_preflight
 
   step_banner "SMOKE [1/4] SFT arm Exp 2b, 2 optimizer steps"
   python scripts/run_sft.py --config train_configs/a800_sft_exp2b_mix2k.yaml \

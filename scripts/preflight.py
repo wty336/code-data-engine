@@ -380,7 +380,7 @@ def check_disk(report: Report, min_free_gb: float) -> None:
 # --------------------------------------------------------------------------------------
 # 6. CLI flags
 # --------------------------------------------------------------------------------------
-EVALPLUS_FLAGS = ("--backend", "--greedy", "--root")
+EVALPLUS_CODEGEN_PARAMS = ("backend", "greedy", "root")
 LM_EVAL_FLAGS = ("--apply_chat_template", "--limit", "--model_args", "--output_path")
 
 
@@ -397,25 +397,42 @@ def _help_text(argv: list[str]) -> tuple[str, str]:
     return text, ""
 
 
+def _check_evalplus_cli(report: Report) -> None:
+    _, err = _help_text(["evalplus.evaluate", "--help"])
+    if err:
+        report.add("cli:evalplus.evaluate", FAIL, err, "install the gpu extras from requirements-train.txt")
+        return
+    try:
+        from evalplus.codegen import run_codegen
+    except Exception as exc:  # noqa: BLE001
+        report.add("cli:evalplus.evaluate", FAIL, f"cannot import evalplus.codegen.run_codegen: {exc}")
+        return
+    # evalplus.evaluate uses python-fire with **model_kwargs forwarded to run_codegen, so --help
+    # omits --backend/--greedy/--root even though evaluate accepts them.
+    codegen_params = set(inspect.signature(run_codegen).parameters)
+    missing = [f"--{p}" for p in EVALPLUS_CODEGEN_PARAMS if p not in codegen_params]
+    if missing:
+        report.add("cli:evalplus.evaluate", FAIL, f"run_codegen missing {missing}", "the pipeline passes these flags unconditionally")
+    else:
+        report.add("cli:evalplus.evaluate", PASS, "all flags present (via run_codegen **model_kwargs)")
+
+
 def check_cli(report: Report) -> None:
-    for exe, flags, extra in (
-        ("evalplus.evaluate", EVALPLUS_FLAGS, ("--root",)),
-        ("lm_eval", LM_EVAL_FLAGS, ("--fewshot_as_multiturn",)),
-    ):
-        text, err = _help_text([exe, "--help"])
-        if err:
-            report.add(f"cli:{exe}", FAIL, err, "install the gpu extras from requirements-train.txt")
-            continue
-        missing = [f for f in flags if f not in text]
-        if missing:
-            report.add(f"cli:{exe}", FAIL, f"missing {missing}", "the pipeline passes these flags unconditionally")
-            continue
-        optional_missing = [f for f in extra if f not in text]
-        if optional_missing:
-            report.add(f"cli:{exe}", WARN, f"ok, but absent: {optional_missing}",
-                       "run_a800_pipeline.sh will probe --fewshot_as_multiturn and fall back to --apply_chat_template only")
-        else:
-            report.add(f"cli:{exe}", PASS, "all flags present")
+    _check_evalplus_cli(report)
+    text, err = _help_text(["lm_eval", "--help"])
+    if err:
+        report.add("cli:lm_eval", FAIL, err, "install the gpu extras from requirements-train.txt")
+        return
+    missing = [f for f in LM_EVAL_FLAGS if f not in text]
+    if missing:
+        report.add("cli:lm_eval", FAIL, f"missing {missing}", "the pipeline passes these flags unconditionally")
+        return
+    optional_missing = [f for f in ("--fewshot_as_multiturn",) if f not in text]
+    if optional_missing:
+        report.add("cli:lm_eval", WARN, f"ok, but absent: {optional_missing}",
+                   "run_a800_pipeline.sh will probe --fewshot_as_multiturn and fall back to --apply_chat_template only")
+    else:
+        report.add("cli:lm_eval", PASS, "all flags present")
 
 
 def check_vllm(report: Report) -> None:

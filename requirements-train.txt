@@ -22,11 +22,11 @@ transformers==4.51.3
 datasets==3.5.0
 accelerate==1.4.0
 peft==0.14.0
-trl==0.17.0
+trl==0.18.2
 
 # --- rollout generation (Qwen3 support starts at 0.8.5) ---
 vllm==0.8.5
-xformers==0.0.29.post3 ; platform_system == "Linux"
+xformers==0.0.29.post2 ; platform_system == "Linux"
 
 # --- evaluation ---
 evalplus==0.3.1
