@@ -36,6 +36,8 @@ class TokenizedChatML:
     im_start_id: int
     im_end_id: int
     assistant_im_end_index: int
+    n_im_start: int = 3
+    n_im_end: int = 3
 
 
 def build_chatml_ids_and_labels(
@@ -68,6 +70,17 @@ def build_chatml_ids_and_labels(
 
     if not user_text or not asst_text:
         raise SanityCheckError("Conversation missing required human/user or gpt/assistant turn")
+    if not asst_text.strip():
+        raise SanityCheckError("Assistant turn is empty; there is nothing to supervise")
+
+    # ChatML injection: a control token inside message *content* silently re-frames the dialogue
+    # (the model is then trained to open a new turn on command). Both the literal string and the
+    # token-id count below are checked, because the string can arrive split across chunks.
+    for role, text in (("system", sys_text), ("user", user_text), ("assistant", asst_text)):
+        if im_start_token in text or im_end_token in text:
+            raise SanityCheckError(
+                f"ChatML control token injected into {role} content; refusing to train on a re-framed dialogue"
+            )
 
     prefix = (
         f"{im_start_token}system\n{sys_text}{im_end_token}\n"
@@ -84,6 +97,18 @@ def build_chatml_ids_and_labels(
     if not body_ids or body_ids[-1] != im_end_id:
         raise SanityCheckError(f"Assistant turn does not end with atomic {im_end_token} token (id={im_end_id})")
 
+    # Structural audit: system/user/assistant turns must produce exactly 3 <|im_start|> and 3
+    # <|im_end|> ids. Anything more means content contributed control tokens that the string check
+    # above did not see (e.g. a different unicode form of the same token).
+    n_prefix_start = prefix_ids.count(im_start_id)
+    n_prefix_end = prefix_ids.count(im_end_id)
+    n_body_end = body_ids.count(im_end_id)
+    if (n_prefix_start, n_prefix_end, n_body_end) != (3, 2, 1):
+        raise SanityCheckError(
+            "ChatML structure audit failed: expected (im_start, prefix im_end, answer im_end) == (3, 2, 1), "
+            f"got ({n_prefix_start}, {n_prefix_end}, {n_body_end}). Content likely carries control tokens."
+        )
+
     input_ids = prefix_ids + body_ids + nl_ids
     labels = [-100] * len(prefix_ids) + list(body_ids) + [-100] * len(nl_ids)
     assistant_im_end_idx = len(prefix_ids) + len(body_ids) - 1
@@ -95,6 +120,8 @@ def build_chatml_ids_and_labels(
         im_start_id=im_start_id,
         im_end_id=im_end_id,
         assistant_im_end_index=assistant_im_end_idx,
+        n_im_start=n_prefix_start,
+        n_im_end=n_prefix_end + n_body_end,
     )
 
 
@@ -113,6 +140,8 @@ def run_blocking_sanity_check(
     prompt_mask_ok = 0
     im_end_supervised_ok = 0
     truncated_count = 0
+    label_len_mismatch = 0
+    non_contiguous_span = 0
 
     for row in rows:
         item = build_chatml_ids_and_labels(
@@ -124,6 +153,16 @@ def run_blocking_sanity_check(
         ids = item.input_ids
         lbs = item.labels
         lengths.append(len(ids))
+
+        # Labels must be positionally aligned with input_ids: after packing/truncation a shifted mask
+        # silently trains on the prompt while looking fine in aggregate.
+        if len(lbs) != len(ids):
+            label_len_mismatch += 1
+            continue
+        supervised = [i for i, y in enumerate(lbs) if y != -100]
+        expected_span = list(range(item.prompt_len, item.assistant_im_end_index + 1))
+        if supervised != expected_span:
+            non_contiguous_span += 1
 
         bos_id = getattr(tokenizer, "bos_token_id", None)
         has_dup_bos = (bos_id is not None and len(ids) >= 2 and ids[0] == bos_id and ids[1] == bos_id) or (
@@ -153,6 +192,13 @@ def run_blocking_sanity_check(
     trunc_rate = truncated_count / len(rows)
 
     failures: list[str] = []
+    if label_len_mismatch > 0:
+        failures.append(f"labels length != input_ids length in {label_len_mismatch} rows")
+    if non_contiguous_span > 0:
+        failures.append(
+            f"Supervised span is not exactly [prompt_len, answer im_end] in {non_contiguous_span} rows "
+            "(prompt leakage or lost supervision)"
+        )
     if dup_bos_count > 0:
         failures.append(f"Duplicate BOS/im_start detected in {dup_bos_count} rows")
     if prompt_mask_ok != len(rows):
@@ -180,6 +226,10 @@ def run_blocking_sanity_check(
         "max_tokens": max_len,
         "truncated_count": truncated_count,
         "truncation_rate": round(trunc_rate, 4),
+        "label_len_mismatch": label_len_mismatch,
+        "non_contiguous_span": non_contiguous_span,
+        "chatml_im_start_count": 3,
+        "chatml_im_end_count": 3,
     }
 
 
@@ -189,6 +239,9 @@ def write_sanity_check_report(
     recommended_max_steps: int,
     max_seq_len: int = 2048,
     max_truncation_rate: float = 0.02,
+    cutoff_len: int | None = None,
+    effective_batch_size: int | None = None,
+    target_epochs: float | None = None,
 ) -> Path:
     lines = [
         "# Stage 3a 入训前 Token 级 Sanity Check 体检报告\n",
@@ -209,7 +262,19 @@ def write_sanity_check_report(
     lines.extend(
         [
             "",
-            f"- **同 Token 预算对齐建议统一 `max_steps`**（`Exp 1'` / `Exp 2a` / `Exp 2b`，`packing=true, cutoff_len={max_seq_len}, eff_bs=16, 3 epochs`）：**`{recommended_max_steps}`**",
+            "- **同 Token 预算对齐建议统一 `max_steps`**："
+            f"**`{recommended_max_steps}`**"
+            + (
+                f"（`Exp 1'` / `Exp 2a` / `Exp 2b`，`packing=true, cutoff_len={cutoff_len}, "
+                f"eff_bs={effective_batch_size}, target_epochs={target_epochs}`）"
+                if cutoff_len is not None and effective_batch_size is not None and target_epochs is not None
+                else "（预算参数未传入，步数按 token 总量推导）"
+            ),
+            "",
+            (
+                "> 说明：报告中的“epoch 数”由 `total_tokens / (cutoff_len * eff_bs)` 推出，"
+                "不是固定值；实际训练步数以各 `train_configs/*.yaml` 的 `max_steps` 为准。"
+            ),
         ]
     )
     report_path.parent.mkdir(parents=True, exist_ok=True)

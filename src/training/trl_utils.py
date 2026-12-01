@@ -149,16 +149,108 @@ def convert_sharegpt_dpo_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]
     return converted
 
 
-def build_compatible_sft_kwargs(cfg: dict[str, Any], supported_params: set[str]) -> dict[str, Any]:
-    """Build TRL SFTConfig kwargs compatible across TRL versions for pre-tokenized packed datasets."""
+class TRLCompatError(RuntimeError):
+    """Raised when the installed TRL/transformers version cannot honour a critical training switch.
+
+    The compatibility layer filters kwargs by ``inspect.signature`` because the TRL API moves
+    between releases. Filtering convenience keys (``report_to``, ``save_total_limit``) is fine,
+    but silently dropping a key that determines *training semantics* — the pre-tokenized-dataset
+    bypass, the warmup schedule, the prompt/completion length caps — produces a run that finishes
+    successfully while measuring something nobody asked for. Those keys therefore fail loudly.
+    """
+
+
+# Keys that change what the model is optimised on, as opposed to how the run is logged.
+CRITICAL_SFT_SWITCHES: tuple[str, ...] = ("skip_prepare_dataset", "warmup_ratio|warmup_steps")
+CRITICAL_DPO_SWITCHES: tuple[str, ...] = ("max_prompt_length", "warmup_ratio|warmup_steps")
+
+# ``max_length`` was renamed to ``max_seq_length`` in parts of the TRL SFT API; accept either.
+_MAX_LEN_ALIASES: tuple[str, ...] = ("max_length", "max_seq_length")
+
+
+def _filter_supported(raw: dict[str, Any], supported_params: set[str]) -> dict[str, Any]:
+    return {k: v for k, v in raw.items() if k in supported_params}
+
+
+def _resolve_warmup(
+    cfg: dict[str, Any],
+    total_steps: int,
+    default_ratio: float,
+    supported_params: set[str],
+) -> dict[str, int | float]:
+    """Emit whichever warmup knob the installed transformers still accepts.
+
+    transformers >= 5 removed ``warmup_ratio`` from ``TrainingArguments`` in favour of
+    ``warmup_steps`` only. Emitting the ratio alone therefore becomes a silent no-op: the cosine
+    schedule starts at full learning rate on step 0, which is exactly the wrong shape for a
+    70-step LoRA run. We always compute the step count when the total is known, emit every key
+    that is supported, and refuse to continue when none survives.
+    """
+    ratio = float(cfg.get("warmup_ratio", default_ratio))
+    explicit_steps = int(cfg.get("warmup_steps", 0) or 0)
+    total = int(total_steps or 0)
+
+    steps = explicit_steps
+    if steps <= 0 and total > 0:
+        steps = max(1, round(ratio * total))
+
+    emitted: dict[str, int | float] = {}
+    if "warmup_ratio" in supported_params:
+        emitted["warmup_ratio"] = ratio
+    if "warmup_steps" in supported_params and steps > 0:
+        emitted["warmup_steps"] = steps
+    if not emitted:
+        raise TRLCompatError(
+            "Neither 'warmup_ratio' nor 'warmup_steps' is accepted by the installed "
+            f"transformers/TRL (supported warmup keys: "
+            f"{sorted(k for k in supported_params if 'warm' in k)}). "
+            "Refusing to train with warmup silently disabled."
+        )
+    if "warmup_ratio" not in emitted and steps <= 0:
+        raise TRLCompatError(
+            "The installed transformers only supports 'warmup_steps', but the total step count is "
+            "unknown. Set 'max_steps' in the train config (or pass an explicit 'warmup_steps')."
+        )
+    return emitted
+
+
+def _require_max_length(out: dict[str, Any], max_len: int, supported_params: set[str]) -> None:
+    if any(alias in out for alias in _MAX_LEN_ALIASES):
+        return
+    raise TRLCompatError(
+        f"Neither {' nor '.join(_MAX_LEN_ALIASES)} is accepted by the installed TRL SFTConfig; "
+        f"cannot enforce cutoff_len={max_len}. Supported keys: "
+        f"{sorted(k for k in supported_params if 'len' in k or 'seq' in k)}"
+    )
+
+
+def build_compatible_sft_kwargs(
+    cfg: dict[str, Any],
+    supported_params: set[str],
+    trainer_params: set[str] | None = None,
+) -> dict[str, Any]:
+    """Build TRL SFTConfig kwargs compatible across TRL versions for pre-tokenized packed datasets.
+
+    Args:
+        cfg: merged train config (YAML plus CLI overrides plus ``total_train_steps``).
+        supported_params: ``inspect.signature(SFTConfig.__init__).parameters``.
+        trainer_params: ``inspect.signature(SFTTrainer.__init__).parameters`` when known. Used to
+            decide where ``skip_prepare_dataset`` has to be passed in this TRL version.
+
+    Raises:
+        TRLCompatError: if the pre-tokenized-dataset bypass, the warmup schedule, or the length
+            cap cannot be expressed. A silent drop here is the difference between training on the
+            packed ``-100``-masked data and training on something else entirely.
+    """
     max_len = int(cfg.get("max_seq_len", cfg.get("cutoff_len", 3072)))
+    total_steps = int(cfg.get("max_steps") or cfg.get("total_train_steps") or 0)
+
     raw: dict[str, Any] = {
         "output_dir": str(cfg["output_dir"]),
         "learning_rate": float(cfg.get("learning_rate", 1e-4)),
         "per_device_train_batch_size": int(cfg.get("per_device_train_batch_size", 4)),
         "gradient_accumulation_steps": int(cfg.get("gradient_accumulation_steps", 4)),
         "lr_scheduler_type": str(cfg.get("lr_scheduler_type", "cosine")),
-        "warmup_ratio": float(cfg.get("warmup_ratio", 0.05)),
         "bf16": bool(cfg.get("bf16", True)),
         "gradient_checkpointing": bool(cfg.get("gradient_checkpointing", True)),
         "logging_steps": int(cfg.get("logging_steps", 10)),
@@ -168,6 +260,9 @@ def build_compatible_sft_kwargs(cfg: dict[str, Any], supported_params: set[str])
         "packing": False,  # Already packed deterministically with exact prompt=-100 mask
         "max_length": max_len,
         "max_seq_length": max_len,
+        # Top-level in modern TRL; also kept under dataset_kwargs for the releases that read it
+        # from there. Exactly one of the two paths has to take effect — asserted after Trainer init.
+        "skip_prepare_dataset": True,
         "dataset_kwargs": {"skip_prepare_dataset": True},
         "remove_unused_columns": True,
         "report_to": "none",
@@ -176,12 +271,32 @@ def build_compatible_sft_kwargs(cfg: dict[str, Any], supported_params: set[str])
         raw["max_steps"] = int(cfg["max_steps"])
     else:
         raw["num_train_epochs"] = float(cfg.get("num_train_epochs", 2.0))
-    return {k: v for k, v in raw.items() if k in supported_params}
+
+    out = _filter_supported(raw, supported_params)
+    out.update(_resolve_warmup(cfg, total_steps, 0.05, supported_params))
+    _require_max_length(out, max_len, supported_params)
+
+    skip_supported_at_config = "skip_prepare_dataset" in out
+    skip_supported_at_trainer = bool(trainer_params) and "skip_prepare_dataset" in trainer_params
+    # TRL <= 0.16 spells the same bypass as dataset_kwargs={"skip_prepare_dataset": True}, taken
+    # either by the config object or by the trainer.
+    skip_supported_legacy = "dataset_kwargs" in out or (
+        bool(trainer_params) and "dataset_kwargs" in trainer_params
+    )
+    if not (skip_supported_at_config or skip_supported_at_trainer or skip_supported_legacy):
+        raise TRLCompatError(
+            "This TRL version accepts 'skip_prepare_dataset' neither as an SFTConfig field, nor as "
+            "an SFTTrainer argument, nor inside dataset_kwargs, so the pre-tokenized packed dataset "
+            "(input_ids/labels/attention_mask with prompt=-100) cannot bypass "
+            "SFTTrainer._prepare_dataset. Pin trl>=0.17 in requirements-train.txt before training."
+        )
+    return out
 
 
 def build_compatible_dpo_kwargs(cfg: dict[str, Any], supported_params: set[str]) -> dict[str, Any]:
     """Build TRL DPOConfig kwargs compatible across TRL versions."""
     max_len = int(cfg.get("max_length", cfg.get("cutoff_len", 3072)))
+    total_steps = int(cfg.get("max_steps") or cfg.get("total_train_steps") or 0)
     raw: dict[str, Any] = {
         "output_dir": str(cfg["output_dir"]),
         "beta": float(cfg.get("beta", cfg.get("pref_beta", 0.1))),
@@ -191,7 +306,6 @@ def build_compatible_dpo_kwargs(cfg: dict[str, Any], supported_params: set[str])
         "gradient_accumulation_steps": int(cfg.get("gradient_accumulation_steps", 8)),
         "num_train_epochs": float(cfg.get("num_train_epochs", 2.0)),
         "lr_scheduler_type": str(cfg.get("lr_scheduler_type", "cosine")),
-        "warmup_ratio": float(cfg.get("warmup_ratio", 0.1)),
         "bf16": bool(cfg.get("bf16", True)),
         "gradient_checkpointing": bool(cfg.get("gradient_checkpointing", True)),
         "max_length": max_len,
@@ -204,4 +318,13 @@ def build_compatible_dpo_kwargs(cfg: dict[str, Any], supported_params: set[str])
     }
     if cfg.get("max_steps") is not None and int(cfg["max_steps"]) > 0:
         raw["max_steps"] = int(cfg["max_steps"])
-    return {k: v for k, v in raw.items() if k in supported_params}
+
+    out = _filter_supported(raw, supported_params)
+    out.update(_resolve_warmup(cfg, total_steps, 0.1, supported_params))
+    if "max_prompt_length" not in out:
+        raise TRLCompatError(
+            "This TRL DPOConfig has no 'max_prompt_length'; prompt truncation would fall back to "
+            "an unknown default and 'chosen'/'rejected' would be compared over different prefixes. "
+            "Pin trl>=0.17 or map the cap explicitly."
+        )
+    return out

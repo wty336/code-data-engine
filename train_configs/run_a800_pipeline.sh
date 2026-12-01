@@ -1,84 +1,226 @@
 #!/usr/bin/env bash
+# Single A800 (80GB) bf16 closed-loop training & evaluation orchestration (TRL + PEFT + vLLM).
+#
+# Every step is idempotent and individually re-runnable:
+#   STAGE=all      full pipeline (default)
+#   STAGE=sft      start at the SFT arms, continue to the end
+#   STAGE=dpo      start at on-policy DPO, continue to the end
+#   STAGE=report   only rebuild the report
+#   SMOKE=1        ~10 min plumbing test: preflight -> 2 SFT steps -> merge -> 2 LCB problems
+#   RESUME=1       resume each training run from its latest checkpoint-*
+#   FORCE=1        re-run stages whose .done marker already exists
+#   SKIP_PREFLIGHT=1  bypass the pre-flight gate (only if you just ran it yourself)
 set -euo pipefail
-
-# Single A800 (80GB) bf16 closed-loop training & evaluation orchestration script (Unified TRL + PEFT + vLLM stack).
-# Prerequisite: data/formatted/*.jsonl and data/synthesized/verifiable_rl_pool.jsonl are present.
 
 export TOKENIZERS_PARALLELISM=false
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 
+STAGE="${STAGE:-all}"
+SMOKE="${SMOKE:-0}"
+RESUME="${RESUME:-0}"
+FORCE="${FORCE:-0}"
+SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-0}"
+
+BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
+MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
+BASE_NOTHINK="checkpoints/exp0_base_nothink"
+
+cfg_value() {
+  python - "$1" <<'PYCFG'
+import sys, yaml
+node = yaml.safe_load(open("configs/experiments.yaml", encoding="utf-8"))
+for key in sys.argv[1].split("."):
+    node = node[key]
+print(node)
+PYCFG
+}
+
+GSM8K_LIMIT="${GSM8K_LIMIT:-$(cfg_value evaluation.lm_eval.gsm8k_limit)}"
+MMLU_LIMIT="${MMLU_LIMIT:-$(cfg_value evaluation.lm_eval.mmlu_limit)}"
+
+STAGE_ORDER=(preflight format sft onpolicy dpo grpo report)
+
+stage_index() {
+  local i=0 s
+  for s in "${STAGE_ORDER[@]}"; do
+    if [ "$s" = "$1" ]; then echo "$i"; return 0; fi
+    i=$((i + 1))
+  done
+  echo "-1"
+}
+
+should_run() {
+  if [ "${STAGE}" = "all" ]; then return 0; fi
+  local start current
+  start="$(stage_index "${STAGE}")"
+  current="$(stage_index "$1")"
+  if [ "${start}" -lt 0 ]; then
+    echo "Unknown STAGE='${STAGE}'; choose one of ${STAGE_ORDER[*]}" >&2
+    exit 2
+  fi
+  [ "${current}" -ge "${start}" ]
+}
+
+step_banner() { echo; echo "=== $* ==="; }
+
+run_preflight() {
+  local extra=("$@")
+  if [ "${SKIP_PREFLIGHT}" = "1" ]; then
+    echo "[Skip] SKIP_PREFLIGHT=1"
+    return 0
+  fi
+  python scripts/preflight.py --min-free-gb 120 "${extra[@]}"
+}
+
 merge_lora() {
-  local base_model="$1"
-  local adapter_dir="$2"
-  local export_dir="$3"
+  local base_model="$1" adapter_dir="$2" export_dir="$3"
   python scripts/merge_lora.py \
     --base-model "${base_model}" \
     --adapter-dir "${adapter_dir}" \
     --output-dir "${export_dir}"
 }
 
-eval_model_full() {
-  local tag="$1"
-  local model_dir="$2"
-  local is_base="${3:-false}"
-  local out_dir="outputs/eval/${tag}"
-  mkdir -p "${out_dir}"
-
-  local ep_extra=""
-  local lm_extra=""
-  if [ "${is_base}" = "true" ]; then
-    # Qwen3-4B-Base ships a thinking chat_template; force raw base completion for Exp 0 anchor
-    ep_extra="--force-base-prompt"
-  else
-    lm_extra="--apply_chat_template"
-  fi
-
-  evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy ${ep_extra} --root "${out_dir}"
-  evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy ${ep_extra} --root "${out_dir}"
-  python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
-  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks gsm8k --limit 200 --seed 42 ${lm_extra} --output_path "${out_dir}/gsm8k"
-  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks mmlu --limit 400 --seed 42 ${lm_extra} --output_path "${out_dir}/mmlu"
+run_sft() {
+  local cfg="$1" seed="${2:-}" out="$3"
+  if [ -f "${out}/.done" ] && [ "${FORCE}" != "1" ]; then echo "[Skip] ${out} already trained"; return 0; fi
+  local extra=(--config "${cfg}" --output-dir "${out}")
+  [ -n "${seed}" ] && extra+=(--seed "${seed}")
+  [ "${RESUME}" = "1" ] && extra+=(--resume)
+  python scripts/run_sft.py "${extra[@]}"
 }
 
-echo "=== [1/5] Exp 0 Base Reference Anchor ==="
-eval_model_full "exp0_base" "Qwen/Qwen3-4B-Base" "true"
+run_dpo() {
+  local cfg="$1" model="$2" out="$3"
+  if [ -f "${out}/.done" ] && [ "${FORCE}" != "1" ]; then echo "[Skip] ${out} already trained"; return 0; fi
+  local extra=(--config "${cfg}" --model-path "${model}" --output-dir "${out}")
+  [ "${RESUME}" = "1" ] && extra+=(--resume)
+  python scripts/run_dpo.py "${extra[@]}"
+}
 
-echo "=== [2/5] SFT Arms (Exp 1 + Core 2-Seed Exp 1' / Exp 2a / Exp 2b via TRL SFTTrainer) ==="
-python scripts/run_sft.py --config train_configs/a800_sft_exp1_dirty8k.yaml
-merge_lora "Qwen/Qwen3-4B-Base" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
-eval_model_full "exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged" "false"
+run_grpo() {
+  local cfg="$1" out="$2"
+  if [ -f "${out}/.done" ] && [ "${FORCE}" != "1" ]; then echo "[Skip] ${out} already trained"; return 0; fi
+  local extra=(--config "${cfg}")
+  [ "${RESUME}" = "1" ] && extra+=(--resume)
+  python scripts/run_grpo.py "${extra[@]}"
+}
 
-for seed in 42 123; do
-  for spec in "exp1_prime_dirty2k:exp1_prime_dirty_2k" "exp2a_clean2k:exp2a_clean_2k" "exp2b_mix2k:exp2b_mix_2k"; do
-    cfg_key="${spec%%:*}"
-    arm_id="${spec##*:}"
-    cfg="train_configs/a800_sft_${cfg_key}.yaml"
-    ckpt="checkpoints/${arm_id}_s${seed}"
-    merged="${ckpt}_merged"
-    python scripts/run_sft.py --config "${cfg}" --seed "${seed}" --output-dir "${ckpt}"
-    merge_lora "Qwen/Qwen3-4B-Base" "${ckpt}" "${merged}"
-    eval_model_full "${arm_id}_s${seed}" "${merged}" "false"
+eval_model_full() {
+  # One protocol for every arm, including the Exp 0 anchor: same no-think ChatML tokenizer, same
+  # commands, same limits. Only the weights differ.
+  local tag="$1" model_dir="$2"
+  local out_dir="outputs/eval/${tag}"
+  if [ -f "${out_dir}/.done" ] && [ "${FORCE}" != "1" ]; then echo "[Skip] eval ${tag} already done"; return 0; fi
+  step_banner "eval ${tag}"
+  mkdir -p "${out_dir}"
+
+  evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy --root "${out_dir}"
+  evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy --root "${out_dir}"
+  python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
+  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_util=0.8,gpu_memory_utilization=0.8" \
+    --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/gsm8k"
+  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_util=0.8,gpu_memory_utilization=0.8" \
+    --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/mmlu"
+  touch "${out_dir}/.done"
+}
+
+# ======================================================================================
+# SMOKE: bounded plumbing test. Nothing here is a measurement.
+# ======================================================================================
+if [ "${SMOKE}" = "1" ]; then
+  step_banner "SMOKE [0/4] pre-flight"
+  run_preflight
+
+  step_banner "SMOKE [1/4] SFT arm Exp 2b, 2 optimizer steps"
+  python scripts/run_sft.py --config train_configs/a800_sft_exp2b_mix2k.yaml \
+    --seed 42 --output-dir checkpoints/smoke_exp2b --max-steps 2
+  test -f checkpoints/smoke_exp2b/.done || { echo "SMOKE FAILED: SFT produced no .done marker" >&2; exit 1; }
+
+  step_banner "SMOKE [2/4] merge LoRA into bf16"
+  python scripts/merge_lora.py --base-model "${BASE_MODEL}" \
+    --adapter-dir checkpoints/smoke_exp2b \
+    --output-dir checkpoints/smoke_exp2b_merged
+  test -f checkpoints/smoke_exp2b_merged/.done || { echo "SMOKE FAILED: merge produced no .done marker" >&2; exit 1; }
+
+  step_banner "SMOKE [3/4] 2-problem LiveCodeBench eval (vLLM + sandbox path)"
+  python scripts/run_eval_lcb.py --model-path checkpoints/smoke_exp2b_merged \
+    --output-jsonl outputs/eval/smoke_exp2b/lcb_holdout.jsonl --limit 2
+
+  step_banner "SMOKE [4/4] GRPO config/geometry contract (no training)"
+  python scripts/preflight.py --only trl
+
+  echo
+  echo "SMOKE PASSED: SFT -> merge -> vLLM eval -> TRL GRPO contract all exercised."
+  echo "Now run STAGE=all without SMOKE to start the real campaign."
+  exit 0
+fi
+
+# ======================================================================================
+# FULL PIPELINE
+# ======================================================================================
+step_banner "[0/6] Pre-flight gate"
+preflight_args=()
+case "${STAGE}" in
+  dpo | grpo | report) preflight_args+=(--require-stage3) ;;
+esac
+run_preflight "${preflight_args[@]+"${preflight_args[@]}"}"
+
+if [ "${STAGE}" = "format" ]; then
+  step_banner "[1/6] Regenerate formatted arms (scripts/run_format.py)"
+  python scripts/run_format.py
+fi
+
+if should_run sft; then
+  step_banner "[2/6] Exp 0 base reference anchor (no-think ChatML, same protocol as the arms)"
+  python scripts/export_base_nothink.py --base-model "${BASE_MODEL}" --output-dir "${BASE_NOTHINK}"
+  eval_model_full "exp0_base" "${BASE_NOTHINK}"
+
+  step_banner "[3/6] SFT arms (Exp 1 + two-seed Exp 1' / Exp 2a / Exp 2b)"
+  run_sft train_configs/a800_sft_exp1_dirty8k.yaml "" "checkpoints/exp1_dirty_8k_s42"
+  merge_lora "${BASE_MODEL}" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
+  eval_model_full "exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
+
+  for seed in 42 123; do
+    for spec in "exp1_prime_dirty2k:exp1_prime_dirty_2k" "exp2a_clean2k:exp2a_clean_2k" "exp2b_mix2k:exp2b_mix_2k"; do
+      cfg_key="${spec%%:*}"
+      arm_id="${spec##*:}"
+      cfg="train_configs/a800_sft_${cfg_key}.yaml"
+      ckpt="checkpoints/${arm_id}_s${seed}"
+      merged="${ckpt}_merged"
+      run_sft "${cfg}" "${seed}" "${ckpt}"
+      merge_lora "${BASE_MODEL}" "${ckpt}" "${merged}"
+      eval_model_full "${arm_id}_s${seed}" "${merged}"
+    done
   done
-done
+fi
 
-echo "=== [3/5] On-policy K=8 Sampling & Pass@8 Bucketing on unseen verifiable_rl_pool ==="
-python scripts/run_onpolicy.py --model-path "checkpoints/exp2b_mix_2k_s42_merged"
+if should_run onpolicy; then
+  step_banner "[4/6] On-policy K=8 sampling & pass@8 bucketing on unseen verifiable_rl_pool"
+  python scripts/run_onpolicy.py --model-path "${MERGED_BASE}"
+fi
 
-echo "=== [4/5] Exp 3a On-policy DPO (via TRL DPOTrainer) ==="
-python scripts/run_dpo.py --config train_configs/a800_dpo_exp3a_onpolicy.yaml --model-path "checkpoints/exp2b_mix_2k_s42_merged"
-merge_lora "checkpoints/exp2b_mix_2k_s42_merged" "checkpoints/exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged"
-eval_model_full "exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged" "false"
+if should_run dpo; then
+  step_banner "[5/6] Exp 3a on-policy DPO"
+  run_dpo train_configs/a800_dpo_exp3a_onpolicy.yaml "${MERGED_BASE}" "checkpoints/exp3a_onpolicy_dpo_s42"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged"
+  eval_model_full "exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged"
+fi
 
-echo "=== [5/5] Exp 3b GRPO Ablation (Pass@8 Filtered vs Equal-Step Random via TRL GRPOTrainer) ==="
-python scripts/run_grpo.py --config train_configs/a800_grpo_exp3b_filtered.yaml
-merge_lora "checkpoints/exp2b_mix_2k_s42_merged" "checkpoints/exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged"
-eval_model_full "exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged" "false"
+if should_run grpo; then
+  step_banner "[6/6] Exp 3b GRPO ablation (pass@8 filtered vs equal-step random)"
+  run_grpo train_configs/a800_grpo_exp3b_filtered.yaml "checkpoints/exp3b_grpo_filtered_s42"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged"
+  eval_model_full "exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged"
 
-python scripts/run_grpo.py --config train_configs/a800_grpo_exp3b_random.yaml
-merge_lora "checkpoints/exp2b_mix_2k_s42_merged" "checkpoints/exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
-eval_model_full "exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged" "false"
+  run_grpo train_configs/a800_grpo_exp3b_random.yaml "checkpoints/exp3b_grpo_random_s42"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
+  eval_model_full "exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
+fi
 
-echo "All A800 Stage 3 runs finished! Generating reports/stage3_eval_report.md ..."
-python scripts/run_report.py --eval-dir outputs/eval --report-path reports/stage3_eval_report.md
+if should_run report; then
+  step_banner "Report"
+  python scripts/run_report.py --eval-dir outputs/eval --report-path reports/stage3_eval_report.md
+fi
+
+echo
+echo "All Stage 3 runs finished; report at reports/stage3_eval_report.md"

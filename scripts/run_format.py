@@ -115,6 +115,9 @@ def main() -> None:
             recommended_max_steps=int(build_summary["recommended_unified_max_steps"]),
             max_seq_len=sc_cfg.max_seq_len,
             max_truncation_rate=sc_cfg.max_truncation_rate,
+            cutoff_len=int(cfg["formatting"]["cutoff_len"]),
+            effective_batch_size=int(cfg["formatting"]["effective_batch_size"]),
+            target_epochs=float(cfg["formatting"]["target_epochs_for_budget"]),
         )
 
     write_manifest(

@@ -22,6 +22,8 @@ def main() -> None:
     parser.add_argument("--model-path", type=str, default=None)
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--max-steps", type=int, default=None, help="Override max_steps (use 2 for a smoke run)")
+    parser.add_argument("--resume", action="store_true", help="Resume from the latest checkpoint-* in output_dir")
     args = parser.parse_args()
 
     cfg: dict[str, Any] = yaml.safe_load(args.config.read_text(encoding="utf-8"))
@@ -31,6 +33,8 @@ def main() -> None:
         cfg["output_dir"] = args.output_dir
     if args.seed is not None:
         cfg["seed"] = args.seed
+    if args.max_steps is not None:
+        cfg["max_steps"] = args.max_steps
 
     seed = int(cfg.get("seed", 42))
     set_seed(seed)
@@ -68,8 +72,27 @@ def main() -> None:
     )
 
     supported_dpo_params = set(inspect.signature(DPOConfig.__init__).parameters.keys())
+    # DPO is epoch-bounded in the YAML, so derive the total step count here: the warmup schedule
+    # needs it once transformers only exposes warmup_steps (>=5 dropped warmup_ratio).
+    dpo_global_bs = int(cfg.get("per_device_train_batch_size", 2)) * int(cfg.get("gradient_accumulation_steps", 8))
+    if cfg.get("max_steps"):
+        cfg["total_train_steps"] = int(cfg["max_steps"])
+    else:
+        cfg["total_train_steps"] = max(
+            1,
+            int(
+                -(-len(dpo_rows) // max(1, dpo_global_bs))
+                * float(cfg.get("num_train_epochs", 2.0))
+            ),
+        )
     dpo_kwargs = build_compatible_dpo_kwargs(cfg, supported_dpo_params)
     dpo_args = DPOConfig(**dpo_kwargs)
+    print(
+        f"[TRL DPO] total_steps={cfg['total_train_steps']} "
+        f"warmup_steps={getattr(dpo_args, 'warmup_steps', 0)} "
+        f"warmup_ratio={getattr(dpo_args, 'warmup_ratio', 0.0)}",
+        flush=True,
+    )
 
     trainer_params = set(inspect.signature(DPOTrainer.__init__).parameters.keys())
     trainer_kwargs: dict[str, Any] = {
@@ -85,10 +108,11 @@ def main() -> None:
         trainer_kwargs["tokenizer"] = tokenizer
 
     trainer = DPOTrainer(**trainer_kwargs)
-    trainer.train()
+    trainer.train(resume_from_checkpoint=True if args.resume else None)
     out_dir = Path(str(cfg["output_dir"]))
     trainer.save_model(str(out_dir))
     tokenizer.save_pretrained(str(out_dir))
+    (out_dir / ".done").touch()
     print(f"[TRL DPO] Finished training and saved adapter + tokenizer to {out_dir}", flush=True)
 
 

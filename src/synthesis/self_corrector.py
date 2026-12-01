@@ -6,7 +6,11 @@ from typing import Any
 from src.common.schemas import SynthesisRecord
 from src.synthesis.ast_auditor import audit_synthesis_code
 from src.synthesis.generator import parse_blind_solution_response
-from src.synthesis.sandbox_runner import run_batch_in_sandbox, run_in_sandbox
+from src.synthesis.sandbox_runner import (
+    run_batch_in_sandbox,
+    run_in_sandbox,
+    wrap_with_sentinel,
+)
 
 REPAIR_SYSTEM_PROMPT = (
     "You are debugging a Python reference solution against a LOCKED unit test suite. "
@@ -17,7 +21,18 @@ REPAIR_SYSTEM_PROMPT = (
 
 
 def compose_test_script(solution_code: str, unit_tests: str) -> str:
+    """Solution + tests, no completion proof. Kept for callers that only need the source text."""
     return f"{solution_code.strip()}\n\n{unit_tests.strip()}\n"
+
+
+def compose_guarded_test_script(solution_code: str, unit_tests: str) -> tuple[str, str]:
+    """Solution + tests + sentinel, plus the sentinel the runner must see on stdout.
+
+    Every execution that decides whether a reference solution is *correct* has to go through this:
+    without the sentinel, `raise SystemExit(0)` at the top of the solution exits 0 and the round is
+    recorded as a pass.
+    """
+    return wrap_with_sentinel(solution_code.strip(), unit_tests.strip())
 
 
 def run_round0_sandbox(
@@ -26,8 +41,21 @@ def run_round0_sandbox(
     max_output_bytes: int = 4096,
     max_workers: int = 8,
 ) -> dict[str, Any]:
-    jobs = [(r.slot_id, compose_test_script(r.reference_solution, r.unit_tests)) for r in records]
-    outcomes = run_batch_in_sandbox(jobs, timeout_sec=timeout_sec, max_output_bytes=max_output_bytes, max_workers=max_workers)
+    jobs: list[tuple[str, str]] = []
+    sentinels: dict[str, str] = {}
+    for r in records:
+        script, sentinel = compose_guarded_test_script(r.reference_solution, r.unit_tests)
+        jobs.append((r.slot_id, script))
+        sentinels[r.slot_id] = sentinel
+
+    outcomes = run_batch_in_sandbox(
+        jobs,
+        timeout_sec=timeout_sec,
+        max_output_bytes=max_output_bytes,
+        max_workers=max_workers,
+        expected_sentinels=sentinels,
+        require_sentinel=True,
+    )
     err_counter: Counter[str] = Counter()
     passed = 0
     for r in records:
@@ -79,7 +107,14 @@ def apply_locked_test_repair(
         }
         return record
 
-    outcome = run_in_sandbox(compose_test_script(new_solution, locked_tests), timeout_sec=timeout_sec, max_output_bytes=max_output_bytes)
+    script, sentinel = compose_guarded_test_script(new_solution, locked_tests)
+    outcome = run_in_sandbox(
+        script,
+        timeout_sec=timeout_sec,
+        max_output_bytes=max_output_bytes,
+        expected_stdout_sentinel=sentinel,
+        require_sentinel=True,
+    )
     record.sandbox_round1 = outcome.to_dict()
     if outcome.passed:
         record.reference_response = parsed["reference_response"]

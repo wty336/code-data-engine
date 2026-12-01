@@ -80,7 +80,7 @@ def build_dpo_and_grpo_datasets(
             if not cleaned:
                 job_valid_code[jid] = False
                 continue
-            is_safe, _ = check_safe_python_ast(cleaned)
+            is_safe, _ = check_safe_python_ast(cleaned, strict=False)
             if not is_safe:
                 job_valid_code[jid] = False
                 continue
@@ -94,6 +94,7 @@ def build_dpo_and_grpo_datasets(
         timeout_sec=cfg.sandbox_timeout_sec,
         max_workers=cfg.sandbox_max_workers,
         expected_sentinels=sentinels,
+        require_sentinel=True,
     )
 
     pass_hist: Counter[int] = Counter()
@@ -171,10 +172,25 @@ def build_dpo_and_grpo_datasets(
             }
         )
 
+    # An empty filtered pool used to fall back to the *whole* random pool, which silently turned the
+    # "pass@8 精筛 vs 等步随机" ablation into "every problem vs every problem": the two arms would
+    # then be the same dataset and the comparison vacuous.
+    if not grpo_filtered_rows:
+        raise ValueError(
+            "grpo_filtered_rows is empty: no problem had pass_count in "
+            f"[{cfg.grpo_min_pass}, {cfg.grpo_max_pass}] out of K={cfg.num_samples_k}. "
+            "The equal-step GRPO ablation needs both arms; widen the window or fix the sampler "
+            "instead of falling back to the full pool."
+        )
     rng = random.Random(cfg.seed)
     random_pool = list(all_grpo_formatted)
+    if len(random_pool) < len(grpo_filtered_rows):
+        raise ValueError(
+            f"random pool has {len(random_pool)} formatted problems but the filtered pool needs "
+            f"{len(grpo_filtered_rows)}; the two GRPO arms would not be equal-sized."
+        )
     rng.shuffle(random_pool)
-    grpo_random_rows = random_pool[: len(grpo_filtered_rows)] if grpo_filtered_rows else random_pool
+    grpo_random_rows = random_pool[: len(grpo_filtered_rows)]
 
     stats = {
         "total_rl_problems": len(rl_records),

@@ -181,10 +181,21 @@ def filter_and_decontaminate_general(
     min_instruction_chars: int = 15,
     min_response_chars: int = 30,
     max_total_chars: int = 6000,
+    allow_empty_reference: bool = False,
 ) -> GeneralMixResult:
+    if not eval_reference_texts and not allow_empty_reference:
+        # Without reference text there is no decontamination at all: the 350 general samples could
+        # then overlap GSM8K/MMLU verbatim and the anti-forgetting numbers would be measured on
+        # contaminated data. Fail closed instead of silently skipping the check.
+        raise ValueError(
+            "filter_and_decontaminate_general needs eval_reference_texts (GSM8K/MMLU prompts); "
+            "an empty reference set turns decontamination into a no-op."
+        )
     eval_ngrams: set[tuple[str, ...]] = set()
     for txt in eval_reference_texts:
         eval_ngrams.update(_word_ngrams(txt, ngram_n))
+    if not eval_ngrams and not allow_empty_reference:
+        raise ValueError("eval_reference_texts produced no n-grams; decontamination would be a no-op.")
 
     clean_pool: list[GeneralSample] = []
     seen_inst: set[str] = set()
@@ -232,15 +243,25 @@ def filter_and_decontaminate_general(
         "kept_count": len(kept),
         "eval_reference_count": len(eval_reference_texts),
         "ngram_n": ngram_n,
+        "decontam_disabled_by_caller": bool(allow_empty_reference and not eval_ngrams),
     }
     return GeneralMixResult(kept=kept, stats=stats)
 
 
-def load_gsm8k_mmlu_reference_texts(gsm8k_limit: int = 1319, mmlu_limit: int = 2000) -> list[str]:
-    """Load GSM8K and MMLU test prompts for 10-gram decontamination of general anti-forgetting data."""
+def load_gsm8k_mmlu_reference_texts(
+    gsm8k_limit: int = 1319,
+    mmlu_limit: int = 2000,
+    allow_partial: bool = False,
+) -> list[str]:
+    """Load GSM8K and MMLU test prompts for 10-gram decontamination of general anti-forgetting data.
+
+    A download failure used to print a warning and return whatever loaded, which silently disabled
+    decontamination for the missing benchmark. Both sources are required unless allow_partial=True.
+    """
     from datasets import load_dataset
 
     refs: list[str] = []
+    failures: list[str] = []
     try:
         ds_gsm = load_dataset("openai/gsm8k", "main", split="test")
         for idx, row in enumerate(ds_gsm):
@@ -248,6 +269,7 @@ def load_gsm8k_mmlu_reference_texts(gsm8k_limit: int = 1319, mmlu_limit: int = 2
                 break
             refs.append(str(row.get("question", "")))
     except Exception as exc:  # noqa: BLE001
+        failures.append(f"gsm8k: {type(exc).__name__}: {exc}")
         print(f"[Warn] Unable to load openai/gsm8k for general decontam: {exc}", flush=True)
 
     try:
@@ -259,8 +281,14 @@ def load_gsm8k_mmlu_reference_texts(gsm8k_limit: int = 1319, mmlu_limit: int = 2
             choices = " ".join(str(c) for c in (row.get("choices") or []))
             refs.append(f"{q} {choices}".strip())
     except Exception as exc:  # noqa: BLE001
+        failures.append(f"mmlu: {type(exc).__name__}: {exc}")
         print(f"[Warn] Unable to load cais/mmlu for general decontam: {exc}", flush=True)
 
+    if failures and not allow_partial:
+        raise RuntimeError(
+            "Cannot decontaminate the general mix: reference prompts failed to load "
+            f"({'; '.join(failures)}). Re-run with network access or pass allow_partial=True explicitly."
+        )
     return refs
 
 
@@ -339,6 +367,7 @@ def load_or_build_general_mix(
     min_response_chars: int = 30,
     max_total_chars: int = 6000,
     force_rebuild: bool = False,
+    allow_missing_eval_refs: bool = False,
 ) -> GeneralMixResult:
     if cache_path.exists() and not force_rebuild:
         rows = read_jsonl(cache_path)
@@ -358,7 +387,11 @@ def load_or_build_general_mix(
             max_scan_rows=max_scan_rows,
         )
     )
-    refs = eval_reference_texts if eval_reference_texts is not None else load_gsm8k_mmlu_reference_texts()
+    refs = (
+        eval_reference_texts
+        if eval_reference_texts is not None
+        else load_gsm8k_mmlu_reference_texts(allow_partial=allow_missing_eval_refs)
+    )
     res = filter_and_decontaminate_general(
         candidates=candidates,
         eval_reference_texts=refs,

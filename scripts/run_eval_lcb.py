@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import yaml
@@ -23,6 +24,7 @@ def main() -> None:
     parser.add_argument("--model-path", type=str, required=True)
     parser.add_argument("--output-jsonl", type=Path, required=True)
     parser.add_argument("--local-lcb-jsonl", type=Path, default=None, help="Optional local LCB JSONL fixture")
+    parser.add_argument("--limit", type=int, default=None, help="Only evaluate the first N holdout problems (smoke runs)")
     args = parser.parse_args()
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf-8"))
@@ -36,13 +38,27 @@ def main() -> None:
             version_tag=str(lcb_cfg["version_tag"]),
         )
 
+    filter_excluded: list[dict[str, object]] = []
     problems = filter_lcb_functional_holdout(
         raw_rows,
         min_contest_date=str(lcb_cfg["min_contest_date"]),
         platform=str(lcb_cfg["platform"]),
         allowed_difficulties=set(lcb_cfg["allowed_difficulties"]),
+        excluded=filter_excluded,
     )
-    print(f"[LCB Holdout] Filtered {len(problems)} post-{lcb_cfg['min_contest_date']} LeetCode Easy+Medium problems.", flush=True)
+    print(
+        f"[LCB Holdout] Kept {len(problems)} post-{lcb_cfg['min_contest_date']} LeetCode Easy+Medium functional problems "
+        f"({len(filter_excluded)} dropped by the filter).",
+        flush=True,
+    )
+    if filter_excluded:
+        reasons: dict[str, int] = {}
+        for item in filter_excluded:
+            reasons[str(item["reason"])] = reasons.get(str(item["reason"]), 0) + 1
+        print(f"[LCB Holdout] Filter-drop reasons: {reasons}", flush=True)
+    if args.limit is not None:
+        problems = problems[: args.limit]
+        print(f"[LCB Holdout] --limit {args.limit}: evaluating {len(problems)} problems only", flush=True)
 
     from vllm import LLM, SamplingParams
 
@@ -69,8 +85,43 @@ def main() -> None:
         results.append(row)
 
     write_jsonl(args.output_jsonl, results)
-    mean, lo, hi = bootstrap_pass_at_1_ci([r["passed"] for r in results], seed=int(cfg["seed"]))
-    print(f"[LCB Holdout] Pass@1 = {mean:.2%} (95% CI [{lo:.2%}, {hi:.2%}]) on {len(results)} problems", flush=True)
+
+    judged = [r for r in results if r.get("judged", True)]
+    unsupported = [r for r in results if not r.get("judged", True)]
+    if unsupported:
+        reasons: dict[str, int] = {}
+        for r in unsupported:
+            key = str(r.get("error_type") or "unknown")
+            reasons[key] = reasons.get(key, 0) + 1
+        print(
+            f"[LCB Holdout] {len(unsupported)} problem(s) excluded from the denominator "
+            f"(judge could not adjudicate them, not model failures): {reasons}",
+            flush=True,
+        )
+    if not judged:
+        raise SystemExit(
+            "[LCB Holdout] No problem could be judged; refusing to report a Pass@1 over an empty set."
+        )
+
+    mean, lo, hi = bootstrap_pass_at_1_ci([bool(r["passed"]) for r in judged], seed=int(cfg["seed"]))
+    print(
+        f"[LCB Holdout] Pass@1 = {mean:.2%} (95% CI [{lo:.2%}, {hi:.2%}]) on {len(judged)} judged problems"
+        + (f", {len(unsupported)} excluded" if unsupported else ""),
+        flush=True,
+    )
+    manifest = {
+        "model_path": args.model_path,
+        "problems_kept": len(problems),
+        "judged": len(judged),
+        "excluded": len(unsupported),
+        "excluded_reasons": sorted({str(r.get("error_type")) for r in unsupported}),
+        "filter_dropped": len(filter_excluded),
+        "pass_at_1": mean,
+        "ci95": [lo, hi],
+    }
+    Path(str(args.output_jsonl) + ".manifest.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
 
 
 if __name__ == "__main__":

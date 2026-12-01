@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import inspect
+
+import pytest
+
 from src.training.trl_utils import (
     QWEN_NO_THINK_CHAT_TEMPLATE,
+    TRLCompatError,
     build_compatible_dpo_kwargs,
     build_compatible_sft_kwargs,
     configure_chatml_tokenizer,
@@ -53,7 +58,7 @@ def test_pack_chatml_sft_rows_preserves_prompt_mask_and_im_end_supervision() -> 
         assert 151645 in seq["labels"]
 
 
-def test_convert_sharegpt_dpo_rows_and_config_builders() -> None:
+def test_convert_sharegpt_dpo_rows() -> None:
     raw = [
         {
             "slot_id": "rl_1",
@@ -74,17 +79,153 @@ def test_convert_sharegpt_dpo_rows_and_config_builders() -> None:
         }
     ]
 
-    sft_cfg = build_compatible_sft_kwargs(
-        {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70},
-        {"output_dir", "max_length", "max_steps", "packing", "bf16", "dataset_kwargs"},
-    )
-    assert sft_cfg["max_length"] == 3072
-    assert sft_cfg["max_steps"] == 70
-    assert sft_cfg["packing"] is False
 
-    dpo_cfg = build_compatible_dpo_kwargs(
-        {"output_dir": "out_dpo", "beta": 0.1, "max_length": 3072},
-        {"output_dir", "beta", "max_length", "bf16", "num_train_epochs"},
+# Signatures below mirror the real TRL/transformers surface at the pinned versions, so the
+# compatibility layer is tested against what it will actually meet on the server rather than
+# against a hand-written set that can never disagree with it.
+
+TRANSFORMERS_4_SFT_PARAMS = {
+    "output_dir", "learning_rate", "per_device_train_batch_size", "gradient_accumulation_steps",
+    "lr_scheduler_type", "warmup_ratio", "bf16", "gradient_checkpointing", "logging_steps",
+    "save_steps", "save_total_limit", "seed", "packing", "max_length", "max_seq_length",
+    "max_steps", "num_train_epochs", "remove_unused_columns", "report_to", "dataset_kwargs",
+}
+# transformers>=5 dropped warmup_ratio from TrainingArguments; only warmup_steps remains.
+TRANSFORMERS_5_SFT_PARAMS = (TRANSFORMERS_4_SFT_PARAMS | {"warmup_steps", "skip_prepare_dataset"}) - {
+    "warmup_ratio",
+    "dataset_kwargs",
+}
+
+
+def test_sft_kwargs_keep_skip_prepare_dataset_at_top_level() -> None:
+    cfg = {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70}
+    kwargs = build_compatible_sft_kwargs(cfg, TRANSFORMERS_5_SFT_PARAMS, trainer_params=set())
+    assert kwargs["skip_prepare_dataset"] is True
+    assert kwargs["max_length"] == 3072
+    assert kwargs["packing"] is False
+    assert kwargs["max_steps"] == 70
+
+
+def test_sft_kwargs_use_legacy_dataset_kwargs_on_old_trl() -> None:
+    """TRL <= 0.16 carries the bypass inside dataset_kwargs; the builder must not drop it."""
+    cfg = {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70, "warmup_ratio": 0.05}
+    kwargs = build_compatible_sft_kwargs(cfg, TRANSFORMERS_4_SFT_PARAMS, trainer_params=set())
+    assert kwargs["dataset_kwargs"] == {"skip_prepare_dataset": True}
+    assert "skip_prepare_dataset" not in kwargs  # not a config field in that release
+    assert kwargs["warmup_ratio"] == 0.05
+
+
+def test_sft_kwargs_convert_warmup_ratio_to_steps_when_ratio_is_gone() -> None:
+    """transformers>=5 rejects warmup_ratio; without the conversion warmup silently becomes 0."""
+    cfg = {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70, "warmup_ratio": 0.05}
+    kwargs = build_compatible_sft_kwargs(cfg, TRANSFORMERS_5_SFT_PARAMS, trainer_params=set())
+    assert "warmup_ratio" not in kwargs
+    assert kwargs["warmup_steps"] == 4  # round(0.05 * 70)
+    assert kwargs["skip_prepare_dataset"] is True
+
+
+def test_sft_kwargs_derive_warmup_steps_from_epoch_budget() -> None:
+    cfg = {
+        "output_dir": "out",
+        "max_seq_len": 3072,
+        "num_train_epochs": 2.0,
+        "total_train_steps": 143,  # supplied by run_sft from the packed dataset
+        "warmup_ratio": 0.05,
+    }
+    kwargs = build_compatible_sft_kwargs(cfg, TRANSFORMERS_5_SFT_PARAMS, trainer_params=set())
+    assert kwargs["warmup_steps"] == 7  # round(0.05 * 143)
+    assert kwargs["num_train_epochs"] == 2.0
+
+
+def test_sft_kwargs_fall_back_to_trainer_level_skip_prepare_dataset() -> None:
+    params = TRANSFORMERS_4_SFT_PARAMS - {"dataset_kwargs"}
+    kwargs = build_compatible_sft_kwargs(
+        {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70},
+        params,
+        trainer_params={"skip_prepare_dataset"},
     )
+    assert "skip_prepare_dataset" not in kwargs  # passed to SFTTrainer instead
+    assert "dataset_kwargs" not in kwargs
+
+
+def test_sft_kwargs_refuse_to_train_without_the_pretokenized_bypass() -> None:
+    params = TRANSFORMERS_4_SFT_PARAMS - {"dataset_kwargs"}
+    with pytest.raises(TRLCompatError, match="skip_prepare_dataset"):
+        build_compatible_sft_kwargs(
+            {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70},
+            params,
+            trainer_params=set(),
+        )
+
+
+def test_sft_kwargs_refuse_to_train_with_warmup_disabled() -> None:
+    params = TRANSFORMERS_4_SFT_PARAMS - {"warmup_ratio"}
+    with pytest.raises(TRLCompatError, match="warmup"):
+        build_compatible_sft_kwargs({"output_dir": "out", "max_steps": 70}, params, trainer_params=set())
+
+
+def test_sft_kwargs_refuse_unknown_sequence_length_cap() -> None:
+    params = TRANSFORMERS_4_SFT_PARAMS - {"max_length", "max_seq_length"}
+    with pytest.raises(TRLCompatError, match="max_length"):
+        build_compatible_sft_kwargs(
+            {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70},
+            params,
+            trainer_params={"skip_prepare_dataset"},
+        )
+
+
+def test_dpo_kwargs_keep_beta_and_prompt_cap() -> None:
+    dpo_params = {
+        "output_dir", "beta", "loss_type", "learning_rate", "per_device_train_batch_size",
+        "gradient_accumulation_steps", "num_train_epochs", "lr_scheduler_type", "warmup_steps",
+        "bf16", "gradient_checkpointing", "max_length", "max_prompt_length", "logging_steps",
+        "save_steps", "save_total_limit", "seed", "report_to",
+    }
+    cfg = {"output_dir": "out_dpo", "beta": 0.1, "max_length": 3072, "total_train_steps": 100}
+    dpo_cfg = build_compatible_dpo_kwargs(cfg, dpo_params)
     assert dpo_cfg["beta"] == 0.1
     assert dpo_cfg["max_length"] == 3072
+    assert dpo_cfg["max_prompt_length"] == 1536
+    assert dpo_cfg["warmup_steps"] == 10  # round(0.1 * 100)
+
+
+def test_dpo_kwargs_refuse_missing_prompt_cap() -> None:
+    with pytest.raises(TRLCompatError, match="max_prompt_length"):
+        build_compatible_dpo_kwargs(
+            {"output_dir": "out_dpo", "total_train_steps": 100},
+            {"output_dir", "beta", "max_length", "warmup_steps"},
+        )
+
+
+def test_real_trl_signatures_honour_the_contract_when_trl_is_installed() -> None:
+    """Runs only where TRL exists; guards against the fake-supported-set self-deception."""
+    trl = pytest.importorskip("trl")
+    from trl import GRPOConfig, SFTConfig, SFTTrainer
+
+    from src.evaluation.grpo_reward import build_compatible_grpo_kwargs
+
+    sft_kwargs = build_compatible_sft_kwargs(
+        {"output_dir": "/tmp/x", "max_steps": 70, "warmup_ratio": 0.05, "max_seq_len": 3072},
+        set(inspect.signature(SFTConfig.__init__).parameters),
+        set(inspect.signature(SFTTrainer.__init__).parameters),
+    )
+    assert sft_kwargs.get("skip_prepare_dataset") is True or "skip_prepare_dataset" in inspect.signature(
+        SFTTrainer.__init__
+    ).parameters
+    assert sft_kwargs.get("warmup_steps", 0) > 0 or sft_kwargs.get("warmup_ratio", 0) > 0, trl.__version__
+
+    grpo_kwargs = build_compatible_grpo_kwargs(
+        {
+            "output_dir": "/tmp/y",
+            "max_steps": 120,
+            "num_generations": 8,
+            "per_device_train_batch_size": 8,
+            "gradient_accumulation_steps": 4,
+            "generation_batch_size": 32,
+            "use_vllm": False,
+            "beta": 0.04,
+        },
+        set(inspect.signature(GRPOConfig.__init__).parameters),
+    )
+    assert grpo_kwargs.get("max_completion_length") or grpo_kwargs.get("max_new_tokens")
+    assert grpo_kwargs.get("generation_batch_size") or grpo_kwargs.get("steps_per_generation")

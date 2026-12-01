@@ -1,0 +1,36 @@
+# Stage 3 training + evaluation stack for one A800 80GB (CUDA 12.1).
+#
+# Why pins: the Stage 3 code depends on API surface that moved several times inside trl 0.15-0.20
+# (dataset_kwargs moved from SFTTrainer to SFTConfig, max_completion_length replaced max_new_tokens,
+# generation_batch_size appeared) and on transformers < 5 (warmup_ratio was removed in 5.x).
+# requirements-train.txt exists so `pip install -e ".[gpu]"` cannot resolve to a combination the
+# compatibility layer has to call "unsupported" at 2am.
+#
+# This is one known-coherent combination, not the only one. If the server already ships a working
+# stack, run `python scripts/preflight.py` first: if it passes, don't reinstall.
+#
+#   pip install -r requirements-train.txt
+#   python scripts/preflight.py
+#
+# torch first, from the CUDA index, so vllm links against the wheel it was built for.
+
+--extra-index-url https://download.pytorch.org/whl/cu121
+
+# --- runtime / model ---
+torch==2.6.0
+transformers==4.51.3
+datasets==3.5.0
+accelerate==1.4.0
+peft==0.14.0
+trl==0.17.0
+
+# --- rollout generation (Qwen3 support starts at 0.8.5) ---
+vllm==0.8.5
+xformers==0.0.29.post3 ; platform_system == "Linux"
+
+# --- evaluation ---
+evalplus==0.3.1
+lm-eval==0.4.7
+
+# --- observability (optional but cheap) ---
+tensorboard==2.19.0

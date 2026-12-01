@@ -3,9 +3,19 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+# EvalPlus stores no traceback, so a badcase can only be attributed to the status it recorded.
+# These two tokens come from load_evalplus_badcase_rows and must not be dressed up as exception
+# types — the previous version reported "Syntax / Format" buckets that were pure guesswork.
+STATUS_LABELS: dict[str, str] = {
+    "plus_regression": "Plus 扩展用例回退（base 通过 / plus 失败）",
+    "base_fail": "基础用例失败（未细分到异常类型）",
+}
+
 
 def classify_error_category(error_type: str | None) -> str:
     err = str(error_type or "").strip()
+    if err in STATUS_LABELS:
+        return STATUS_LABELS[err]
     if not err or err == "AssertionError":
         return "Logic / Edge Case"
     if err in {"SyntaxError", "IndentationError", "NoCodeBlockError"}:
@@ -16,6 +26,10 @@ def classify_error_category(error_type: str | None) -> str:
         return "API / Typing"
     if err in {"TimeoutError", "RecursionError"}:
         return "Complexity / Timeout"
+    if err == "DangerousCodeError":
+        return "Unsafe Code (blocked by judge)"
+    if err in {"MissingFunctionalTestsError", "TestCaseParseError", "PrivateTestDecodeError", "DesignProblem"}:
+        return "Judge Unsupported (excluded, not a model failure)"
     return "Other Runtime"
 
 
@@ -44,13 +58,13 @@ def analyze_badcases(
                 {
                     "task_id": tid,
                     "category": cat,
-                    "baseline_error": b.get("error_type") or "AssertionError",
+                    "baseline_error": b.get("error_type") or "unknown",
                     "baseline_code": str(b.get("response") or "")[:600],
                     "target_code": str(t.get("response") or "")[:600],
                 }
             )
         elif b_ok and (not t_ok):
-            regressed.append({"task_id": tid, "target_error": t.get("error_type") or "AssertionError"})
+            regressed.append({"task_id": tid, "target_error": t.get("error_type") or "unknown"})
 
     # Pick diverse examples across categories first
     selected: list[dict[str, Any]] = []
@@ -74,5 +88,6 @@ def analyze_badcases(
         "fixed_count": len(fixed),
         "regressed_count": len(regressed),
         "category_counts": dict(cat_counts),
+        "attribution": "status_only",
         "examples": selected,
     }

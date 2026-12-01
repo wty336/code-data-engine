@@ -77,7 +77,9 @@ def test_stage3_full_offline_smoke_pipeline(tmp_path: Path) -> None:
         )
         for i in range(6)
     ]
-    gen = filter_and_decontaminate_general(cands, eval_reference_texts=[], target_count=4, seed=42)
+    gen = filter_and_decontaminate_general(
+        cands, eval_reference_texts=[], target_count=4, seed=42, allow_empty_reference=True
+    )
 
     # 2. Build 4 SFT arms + blocking sanity check
     code_rows = [

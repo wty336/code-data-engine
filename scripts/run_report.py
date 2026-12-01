@@ -36,10 +36,60 @@ DEFAULT_COMPARISONS: list[tuple[str, str]] = [
 ]
 
 
-def _load_lcb_outcomes(path: Path) -> dict[str, bool]:
+def load_lcb_outcomes(path: Path) -> tuple[dict[str, bool], int]:
+    """Return (judged outcomes, number of problems the judge could not adjudicate).
+
+    Rows with judged=False are benchmark-side problems (design rows, undecodable private tests); they
+    must leave the denominator rather than be counted as model failures.
+    """
     if not path.exists():
-        return {}
-    return {str(r["task_id"]): bool(r["passed"]) for r in read_jsonl(path)}
+        return {}, 0
+    rows = read_jsonl(path)
+    judged = {str(r["task_id"]): bool(r["passed"]) for r in rows if r.get("judged", True)}
+    return judged, sum(1 for r in rows if not r.get("judged", True))
+
+
+def build_training_budget(checkpoints_dir: Path) -> dict[str, Any]:
+    """Derive each arm's steps and equivalent epochs from what actually ran.
+
+    The report used to claim "3 epochs" as a constant. `train_meta.json` (written by run_sft) records
+    the packed sequence count, the global batch and the resolved step count, so the table now states
+    the numbers the run produced instead of the numbers the doc assumed.
+    """
+    rows: list[dict[str, Any]] = []
+    for dir_tag, display_name, _role in ARM_REGISTRY:
+        if dir_tag.startswith(("exp0", "exp3a", "exp3b")):
+            continue  # DPO/GRPO arms are not epoch-scheduled SFT arms
+        meta_path = checkpoints_dir / dir_tag / "train_meta.json"
+        if not meta_path.exists():
+            continue
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        packed = int(meta.get("packed_sequences") or 0)
+        global_bs = int(meta.get("global_batch_size") or 0)
+        steps = int(meta.get("total_train_steps") or 0)
+        if not packed or not global_bs:
+            continue
+        steps_per_epoch = max(1, -(-packed // global_bs))
+        rows.append(
+            {
+                "arm": display_name,
+                "packed_sequences": packed,
+                "global_batch": global_bs,
+                "steps_per_epoch": steps_per_epoch,
+                "schedule": (
+                    f"max_steps={meta['max_steps']}" if meta.get("max_steps") else f"epochs={meta.get('num_train_epochs')}"
+                ),
+                "steps": steps,
+                "epochs": steps * global_bs / packed,
+            }
+        )
+    return {
+        "rows": rows,
+        "notes": [
+            "等效 epoch 数 = `steps * global_batch_size / packed_sequences`，由 `train_meta.json` 回算。",
+            "`packed_sequences` 是打包后的序列数（packing=true 后每条约 3072 token），不是原始样本数。",
+        ],
+    }
 
 
 def load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
@@ -132,7 +182,7 @@ def main() -> None:
     for entry in index["arms"]:
         he_plus = load_evalplus_task_outcomes(Path(entry["humaneval_eval"]))[1] if entry.get("humaneval_eval") else {}
         mb_plus = load_evalplus_task_outcomes(Path(entry["mbpp_eval"]))[1] if entry.get("mbpp_eval") else {}
-        lcb = _load_lcb_outcomes(Path(entry["lcb_jsonl"])) if entry.get("lcb_jsonl") else {}
+        lcb, lcb_excluded = load_lcb_outcomes(Path(entry["lcb_jsonl"])) if entry.get("lcb_jsonl") else ({}, 0)
         gsm = load_lm_eval_acc(Path(entry["gsm8k_json"]), "gsm8k") if entry.get("gsm8k_json") else None
         mmlu = load_lm_eval_acc(Path(entry["mmlu_json"]), "mmlu") if entry.get("mmlu_json") else None
         bundles.append(
@@ -144,6 +194,7 @@ def main() -> None:
                 lcb_holdout=lcb,
                 gsm8k_acc=gsm,
                 mmlu_acc=mmlu,
+                lcb_excluded=lcb_excluded,
             )
         )
 
@@ -161,6 +212,10 @@ def main() -> None:
             top_examples=3,
         )
 
+    training_budget = build_training_budget(Path("checkpoints"))
+    if not training_budget["rows"]:
+        print("[report] no train_meta.json found under checkpoints/; the budget table will be omitted", flush=True)
+
     out = write_stage3_eval_report(
         report_path=args.report_path,
         bundles=bundles,
@@ -168,7 +223,9 @@ def main() -> None:
         badcase_summary=badcase_summary,
         n_resamples=int(eval_cfg["bootstrap_resamples"]),
         alpha=float(eval_cfg["significance_alpha"]),
+        confidence_level=float(eval_cfg.get("confidence_level", 0.95)),
         seed=int(cfg["seed"]),
+        training_budget=training_budget if training_budget["rows"] else None,
     )
     print(f"Stage 3 evaluation report written to {out}", flush=True)
 

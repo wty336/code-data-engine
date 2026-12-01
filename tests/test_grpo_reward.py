@@ -3,9 +3,11 @@ from __future__ import annotations
 import pytest
 
 from src.evaluation.grpo_reward import (
+    TRLCompatError,
     build_compatible_grpo_kwargs,
     compute_batch_execution_rewards,
     make_trl_reward_fn,
+    plan_grpo_batches,
 )
 
 
@@ -45,12 +47,13 @@ def test_pure_binary_execution_reward_and_timeout_kill() -> None:
     assert trl_scores == [pytest.approx(1.1), pytest.approx(0.1)]
 
 
-def test_build_compatible_grpo_kwargs_ensures_divisibility() -> None:
+def test_build_compatible_grpo_kwargs_keeps_multi_prompt_geometry() -> None:
     cfg = {
         "output_dir": "ckpts/grpo",
         "max_steps": 120,
-        "per_device_train_batch_size": 2,
+        "per_device_train_batch_size": 8,
         "gradient_accumulation_steps": 4,
+        "generation_batch_size": 32,
         "num_generations": 8,
         "max_prompt_length": 1536,
         "max_completion_length": 2048,
@@ -65,12 +68,121 @@ def test_build_compatible_grpo_kwargs_ensures_divisibility() -> None:
         "num_generations",
         "max_prompt_length",
         "max_completion_length",
+        "use_vllm",
+        "beta",
         "bf16",
     }
-    modern = build_compatible_grpo_kwargs(cfg, modern_params)
-    assert modern["generation_batch_size"] % modern["num_generations"] == 0
-    assert modern["max_completion_length"] == 2048
+    plan = plan_grpo_batches(cfg)
+    assert plan["prompts_per_step"] == 4
+    assert plan["prompts_seen"] == 480
 
-    legacy_params = modern_params - {"generation_batch_size"}
-    legacy = build_compatible_grpo_kwargs(cfg, legacy_params)
-    assert legacy["per_device_train_batch_size"] % legacy["num_generations"] == 0
+    modern = build_compatible_grpo_kwargs(cfg, modern_params)
+    assert modern["generation_batch_size"] == 32
+    assert modern["max_completion_length"] == 2048
+    assert modern["per_device_train_batch_size"] % modern["num_generations"] == 0
+
+
+def test_build_compatible_grpo_kwargs_rejects_degenerate_and_lossy_setups() -> None:
+    base = {
+        "output_dir": "ckpts/grpo",
+        "max_steps": 120,
+        "per_device_train_batch_size": 8,
+        "gradient_accumulation_steps": 4,
+        "generation_batch_size": 32,
+        "num_generations": 8,
+        "max_prompt_length": 1536,
+        "use_vllm": True,
+    }
+    full = {
+        "output_dir",
+        "max_steps",
+        "per_device_train_batch_size",
+        "gradient_accumulation_steps",
+        "generation_batch_size",
+        "num_generations",
+        "max_prompt_length",
+        "max_completion_length",
+        "use_vllm",
+        "beta",
+    }
+
+    # One prompt per step: the group advantage would come from a single problem.
+    single_prompt = {**base, "generation_batch_size": 8}
+    with pytest.raises(TRLCompatError, match="prompt"):
+        build_compatible_grpo_kwargs(single_prompt, full)
+
+    # A micro-batch smaller than one group splits the group across forward passes.
+    with pytest.raises(TRLCompatError, match="multiple of num_generations"):
+        build_compatible_grpo_kwargs({**base, "per_device_train_batch_size": 2}, full)
+
+    # Neither completion-length knob: the reward would be structurally 0.
+    no_completion_len = full - {"max_completion_length"}
+    with pytest.raises(TRLCompatError, match="max_completion_length"):
+        build_compatible_grpo_kwargs(base, no_completion_len)
+
+    # Neither generation-batch knob: TRL would silently generate one prompt per step.
+    no_gen_batch = full - {"generation_batch_size"}
+    with pytest.raises(TRLCompatError, match="generation_batch_size"):
+        build_compatible_grpo_kwargs(base, no_gen_batch)
+
+    # use_vllm requested but unsupported: fall back only when explicitly allowed.
+    no_vllm = full - {"use_vllm"}
+    with pytest.raises(TRLCompatError, match="use_vllm"):
+        build_compatible_grpo_kwargs(base, no_vllm)
+    allowed = build_compatible_grpo_kwargs({**base, "allow_hf_generate": True}, no_vllm)
+    assert "use_vllm" not in allowed
+
+
+def test_build_compatible_grpo_kwargs_uses_legacy_completion_length_alias() -> None:
+    cfg = {
+        "output_dir": "ckpts/grpo",
+        "max_steps": 10,
+        "per_device_train_batch_size": 8,
+        "gradient_accumulation_steps": 4,
+        "generation_batch_size": 32,
+        "num_generations": 8,
+        "max_prompt_length": 1536,
+        "max_completion_length": 2048,
+        "use_vllm": False,
+    }
+    legacy = {
+        "output_dir",
+        "max_steps",
+        "per_device_train_batch_size",
+        "gradient_accumulation_steps",
+        "generation_batch_size",
+        "num_generations",
+        "max_prompt_length",
+        "max_new_tokens",
+        "beta",
+    }
+    out = build_compatible_grpo_kwargs(cfg, legacy)
+    assert out["max_new_tokens"] == 2048
+    assert "max_completion_length" not in out
+
+
+def test_build_compatible_grpo_kwargs_uses_steps_per_generation_when_generation_batch_is_gone() -> None:
+    cfg = {
+        "output_dir": "ckpts/grpo",
+        "max_steps": 10,
+        "per_device_train_batch_size": 8,
+        "gradient_accumulation_steps": 4,
+        "generation_batch_size": 32,
+        "num_generations": 8,
+        "max_prompt_length": 1536,
+        "max_completion_length": 2048,
+        "use_vllm": False,
+    }
+    params = {
+        "output_dir",
+        "max_steps",
+        "per_device_train_batch_size",
+        "gradient_accumulation_steps",
+        "steps_per_generation",
+        "num_generations",
+        "max_prompt_length",
+        "max_completion_length",
+        "beta",
+    }
+    out = build_compatible_grpo_kwargs(cfg, params)
+    assert out["steps_per_generation"] == 1  # 32 completions = 8x4 effective batch, i.e. one cycle
