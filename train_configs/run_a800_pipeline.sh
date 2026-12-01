@@ -23,6 +23,7 @@ SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-0}"
 FEWSHOT_MULTITURN="${FEWSHOT_MULTITURN:-auto}"  # auto | 1 | 0
 MIN_FREE_GB="${MIN_FREE_GB:-120}"
 MIN_FREE_GB_SMOKE="${MIN_FREE_GB_SMOKE:-15}"
+EVALPLUS_TIMEOUT="${EVALPLUS_TIMEOUT:-1800}"  # seconds per evalplus run; a hang must not kill the queue
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
 MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
@@ -151,6 +152,19 @@ resolve_lm_eval_fewshot_flag() {
   fi
 }
 
+run_evalplus() {
+  # vLLM 0.8.5 V1's engine-client teardown deadlocks: evalplus' `del model_runner` sends one more
+  # ZMQ request after the engine process already exited, so the parent blocks forever (observed on
+  # MBPP: 53 min idle, 22 s total CPU, py-spy stack parked in zmq send from codegen.py:227). The V0
+  # engine does not use that ZMQ client. The timeout is a second line of defence: one stuck dataset
+  # must cost that dataset's score, never the whole multi-hour queue.
+  local model_dir="$1" dataset="$2" out_dir="$3"
+  if ! VLLM_USE_V1=0 timeout "${EVALPLUS_TIMEOUT}" evalplus.evaluate \
+      --model "${model_dir}" --dataset "${dataset}" --backend vllm --greedy --root "${out_dir}"; then
+    echo "[WARN] evalplus ${dataset} failed or timed out for ${model_dir}; continuing without it" >&2
+  fi
+}
+
 eval_model_full() {
   # One protocol for every arm, including the Exp 0 anchor: same no-think ChatML tokenizer, same
   # commands, same limits. Only the weights differ.
@@ -167,8 +181,8 @@ eval_model_full() {
     lm_eval_extra+=("${multiturn_flag}")
   fi
 
-  evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy --root "${out_dir}"
-  evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy --root "${out_dir}"
+  run_evalplus "${model_dir}" humaneval "${out_dir}"
+  run_evalplus "${model_dir}" mbpp "${out_dir}"
   python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/gsm8k"
