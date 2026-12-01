@@ -293,6 +293,21 @@ def build_compatible_sft_kwargs(
     return out
 
 
+def resolve_sft_skip_prepare(sft_kwargs: dict[str, Any], trainer_params: set[str]) -> tuple[dict[str, Any], str]:
+    """Return (extra_trainer_kwargs, path_label) so skip_prepare_dataset never lands on an unknown kwarg."""
+    if "skip_prepare_dataset" in sft_kwargs:
+        return {}, "config"
+    if "dataset_kwargs" in sft_kwargs:
+        return {}, "config.dataset_kwargs"
+    if "skip_prepare_dataset" in trainer_params:
+        return {"skip_prepare_dataset": True}, "trainer"
+    if "dataset_kwargs" in trainer_params:
+        return {"dataset_kwargs": {"skip_prepare_dataset": True}}, "trainer.dataset_kwargs"
+    raise TRLCompatError(
+        "Neither SFTConfig nor SFTTrainer accepts skip_prepare_dataset / dataset_kwargs in this TRL version."
+    )
+
+
 def build_compatible_dpo_kwargs(cfg: dict[str, Any], supported_params: set[str]) -> dict[str, Any]:
     """Build TRL DPOConfig kwargs compatible across TRL versions."""
     max_len = int(cfg.get("max_length", cfg.get("cutoff_len", 3072)))

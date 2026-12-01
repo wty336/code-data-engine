@@ -117,9 +117,9 @@ eval_model_full() {
   evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy --root "${out_dir}"
   evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy --root "${out_dir}"
   python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
-  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_util=0.8,gpu_memory_utilization=0.8" \
+  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/gsm8k"
-  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_util=0.8,gpu_memory_utilization=0.8" \
+  lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/mmlu"
   touch "${out_dir}/.done"
 }

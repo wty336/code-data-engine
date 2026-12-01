@@ -88,8 +88,29 @@ def export_base_nothink(base_model: str, output_dir: Path, force: bool = False) 
         if path.suffix in WEIGHT_SUFFIXES or path.name in {"config.json", "model.safetensors.index.json"}:
             linked[path.name] = _link_or_copy(path, output_dir / path.name)
 
+    import json
+
     tokenizer = configure_chatml_tokenizer(AutoTokenizer.from_pretrained(str(snapshot), trust_remote_code=False))
     tokenizer.save_pretrained(str(output_dir))
+
+    # Align generation_config.json with merge_lora.py so vLLM/evalplus stop at <|im_end|> (151645).
+    gen_cfg_path = snapshot / "generation_config.json"
+    gen_cfg: dict[str, object] = {}
+    if gen_cfg_path.exists():
+        gen_cfg = json.loads(gen_cfg_path.read_text(encoding="utf-8"))
+    eos_ids: list[int] = []
+    for tok in ("<|im_end|>", "<|endoftext|>"):
+        tid = tokenizer.convert_tokens_to_ids(tok)
+        if isinstance(tid, int) and tid >= 0 and tid not in eos_ids:
+            eos_ids.append(tid)
+    if eos_ids:
+        gen_cfg["eos_token_id"] = eos_ids
+    if tokenizer.pad_token_id is not None:
+        gen_cfg["pad_token_id"] = int(tokenizer.pad_token_id)
+    (output_dir / "generation_config.json").write_text(
+        json.dumps(gen_cfg, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
 
     weights = [p for p in output_dir.iterdir() if p.suffix in WEIGHT_SUFFIXES]
     if not weights:
@@ -105,9 +126,9 @@ def export_base_nothink(base_model: str, output_dir: Path, force: bool = False) 
         "linked": linked,
         "chat_template": "no-think ChatML (QWEN_NO_THINK_CHAT_TEMPLATE)",
         "eos_token": tokenizer.eos_token,
+        "eos_token_ids": eos_ids,
         "pad_token": tokenizer.pad_token,
     }
-    import json
 
     (output_dir / DONE_MARKER).write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     print(

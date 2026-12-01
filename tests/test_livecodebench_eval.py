@@ -73,3 +73,26 @@ def test_evaluate_lcb_functional_problem_executes_solution_class_in_sandbox() ->
     assert res_bad["error_type"] == "AssertionError"
     assert res_hack["passed"] is False
     assert res_hack["error_type"] == "DangerousCodeError"
+
+
+def test_evaluate_lcb_unjudgeable_problem_excluded_even_when_model_output_empty() -> None:
+    design_prob = {
+        "question_id": "lc_design",
+        "difficulty": "medium",
+        "contest_date": "2024-07-01",
+        "starter_code": "class Solution:\n    def __init__(self, cap: int):\n        pass\n    def get(self, k: int) -> int:\n        pass",
+        "public_test_cases": "[]",
+    }
+    bad_private = {
+        "question_id": "lc_corrupt_private",
+        "difficulty": "easy",
+        "contest_date": "2024-07-01",
+        "starter_code": "class Solution:\n    def solve(self, x: int) -> int:\n        pass",
+        "public_test_cases": json.dumps([{"input": "1", "output": "2", "testtype": "functional"}]),
+        "private_test_cases": "not-valid-base64-or-json",
+        "metadata": json.dumps({"func_name": "solve"}),
+    }
+    res_design = evaluate_lcb_functional_problem(design_prob, "")
+    res_private = evaluate_lcb_functional_problem(bad_private, "")
+    assert res_design["judged"] is False and res_design["error_type"] == "DesignProblem"
+    assert res_private["judged"] is False and res_private["error_type"] == "PrivateTestDecodeError"

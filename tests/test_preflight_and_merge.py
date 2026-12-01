@@ -190,3 +190,41 @@ def test_check_config_flags_budget_drift(tmp_path: Path, monkeypatch: pytest.Mon
     assert "unified_max_steps" in next(c.detail for c in report.checks if c.name == "cfg:exp2b_mix_2k")
     assert statuses["cfg:exp1_prime_dirty_2k"] == PASS
     assert statuses["cfg:exp1_dirty_8k"] == PASS  # epoch-scheduled arm is allowed
+
+
+def test_export_base_nothink_writes_generation_config_with_im_end_eos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from scripts import export_base_nothink as exp0
+    from tests.test_trl_training_utils import MockHFTokenizer
+
+    snap = tmp_path / "snapshot"
+    out = tmp_path / "exp0_base_nothink"
+    snap.mkdir()
+    (snap / "config.json").write_text('{"architectures": ["Qwen3ForCausalLM"]}', encoding="utf-8")
+    (snap / "model.safetensors").write_bytes(b"weights")
+    (snap / "generation_config.json").write_text('{"eos_token_id": 151643}', encoding="utf-8")
+
+    class SaveableMockTokenizer(MockHFTokenizer):
+        eos_token_id = 151645
+        pad_token_id = 151643
+
+        def convert_tokens_to_ids(self, tok: str) -> int:
+            return self.get_vocab().get(tok, -1)
+
+        def save_pretrained(self, save_dir: str) -> None:
+            Path(save_dir).joinpath("tokenizer_config.json").write_text(
+                json.dumps({"eos_token": self.eos_token, "pad_token": self.pad_token}),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", lambda *a, **kw: SaveableMockTokenizer())
+    manifest = exp0.export_base_nothink(str(snap), out)
+
+    gen_cfg = json.loads((out / "generation_config.json").read_text(encoding="utf-8"))
+    assert gen_cfg["eos_token_id"] == [151645, 151643]
+    assert gen_cfg["pad_token_id"] == 151643
+    assert manifest["eos_token_ids"] == [151645, 151643]
+    assert (out / ".done").exists()

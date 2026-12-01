@@ -26,6 +26,7 @@ def test_badcase_analyzer_categorizes_and_picks_3_diverse_examples() -> None:
     res = analyze_badcases(baseline, target, top_examples=3)
     assert res["fixed_count"] == 3
     assert res["regressed_count"] == 1
+    assert res["attribution"] == "exception"
     assert len(res["examples"]) == 3
     assert len({ex["category"] for ex in res["examples"]}) == 3
 
@@ -100,3 +101,6 @@ def test_run_report_discover_eval_dir_and_lm_eval_nested_json(tmp_path: Path) ->
     ep_badcases = load_evalplus_badcase_rows(Path(idx["arms"][0]["mbpp_eval"]))
     assert ep_badcases[0]["task_id"] == "Mbpp/1"
     assert ep_badcases[0]["passed"] is False
+    ep_target = load_evalplus_badcase_rows(Path(idx["arms"][1]["mbpp_eval"]))
+    ep_summary = analyze_badcases(ep_badcases, ep_target)
+    assert ep_summary["attribution"] == "status_only"

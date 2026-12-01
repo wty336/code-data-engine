@@ -46,25 +46,39 @@ def analyze_badcases(
     regressed: list[dict[str, Any]] = []
     cat_counts: Counter[str] = Counter()
 
+    saw_exception = False
+    saw_status_only = False
     for tid in shared:
         b = base_map[tid]
         t = targ_map[tid]
         b_ok = bool(b.get("passed"))
         t_ok = bool(t.get("passed"))
         if (not b_ok) and t_ok:
-            cat = classify_error_category(b.get("error_type"))
+            raw_err = b.get("error_type")
+            if raw_err in STATUS_LABELS:
+                saw_status_only = True
+            elif raw_err:
+                saw_exception = True
+            cat = classify_error_category(raw_err)
             cat_counts[cat] += 1
             fixed.append(
                 {
                     "task_id": tid,
                     "category": cat,
-                    "baseline_error": b.get("error_type") or "unknown",
+                    "baseline_error": raw_err or "unknown",
                     "baseline_code": str(b.get("response") or "")[:600],
                     "target_code": str(t.get("response") or "")[:600],
                 }
             )
         elif b_ok and (not t_ok):
-            regressed.append({"task_id": tid, "target_error": t.get("error_type") or "unknown"})
+            raw_err = t.get("error_type")
+            if raw_err in STATUS_LABELS:
+                saw_status_only = True
+            elif raw_err:
+                saw_exception = True
+            regressed.append({"task_id": tid, "target_error": raw_err or "unknown"})
+
+    attribution = "status_only" if (saw_status_only and not saw_exception) else "exception"
 
     # Pick diverse examples across categories first
     selected: list[dict[str, Any]] = []
@@ -88,6 +102,6 @@ def analyze_badcases(
         "fixed_count": len(fixed),
         "regressed_count": len(regressed),
         "category_counts": dict(cat_counts),
-        "attribution": "status_only",
+        "attribution": attribution,
         "examples": selected,
     }

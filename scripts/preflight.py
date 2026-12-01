@@ -177,17 +177,21 @@ def check_trl_contract(report: Report) -> None:
         build_compatible_grpo_kwargs,
         plan_grpo_batches,
     )
-    from src.training.trl_utils import TRLCompatError, build_compatible_sft_kwargs
+    from src.training.trl_utils import (
+        TRLCompatError,
+        build_compatible_sft_kwargs,
+        resolve_sft_skip_prepare,
+    )
 
     sft_params = set(inspect.signature(SFTConfig.__init__).parameters)
     trainer_params = set(inspect.signature(SFTTrainer.__init__).parameters)
     try:
         sft_kwargs = build_compatible_sft_kwargs(_dummy_sft_cfg(), sft_params, trainer_params)
+        _, where = resolve_sft_skip_prepare(sft_kwargs, trainer_params)
     except TRLCompatError as exc:
         report.add("trl:sft_contract", FAIL, str(exc).splitlines()[0],
                    "pin trl>=0.17 / transformers>=4.51, or read the full message from the builder")
     else:
-        where = "config" if "skip_prepare_dataset" in sft_kwargs else "trainer"
         report.add(
             "trl:sft_contract",
             PASS,

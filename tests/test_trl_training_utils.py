@@ -12,6 +12,7 @@ from src.training.trl_utils import (
     configure_chatml_tokenizer,
     convert_sharegpt_dpo_rows,
     pack_chatml_sft_rows,
+    resolve_sft_skip_prepare,
 )
 from tests.test_sanity_check import MockQwenTokenizer
 
@@ -107,12 +108,15 @@ def test_sft_kwargs_keep_skip_prepare_dataset_at_top_level() -> None:
 
 
 def test_sft_kwargs_use_legacy_dataset_kwargs_on_old_trl() -> None:
-    """TRL <= 0.16 carries the bypass inside dataset_kwargs; the builder must not drop it."""
+    """TRL 0.17 carries the bypass inside SFTConfig.dataset_kwargs; trainer must NOT receive dataset_kwargs."""
     cfg = {"output_dir": "out", "max_seq_len": 3072, "max_steps": 70, "warmup_ratio": 0.05}
     kwargs = build_compatible_sft_kwargs(cfg, TRANSFORMERS_4_SFT_PARAMS, trainer_params=set())
     assert kwargs["dataset_kwargs"] == {"skip_prepare_dataset": True}
     assert "skip_prepare_dataset" not in kwargs  # not a config field in that release
     assert kwargs["warmup_ratio"] == 0.05
+    extra, path_label = resolve_sft_skip_prepare(kwargs, trainer_params={"model", "args", "train_dataset"})
+    assert extra == {}
+    assert path_label == "config.dataset_kwargs"
 
 
 def test_sft_kwargs_convert_warmup_ratio_to_steps_when_ratio_is_gone() -> None:

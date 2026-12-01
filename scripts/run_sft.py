@@ -17,6 +17,7 @@ from src.training.trl_utils import (
     build_compatible_sft_kwargs,
     configure_chatml_tokenizer,
     pack_chatml_sft_rows,
+    resolve_sft_skip_prepare,
 )
 
 EXPECTED_TRAIN_COLUMNS = ["input_ids", "labels", "attention_mask"]
@@ -112,15 +113,8 @@ def main() -> None:
         trainer_kwargs["processing_class"] = tokenizer
     elif "tokenizer" in trainer_params:
         trainer_kwargs["tokenizer"] = tokenizer
-    # Older TRL reads the bypass from the Trainer rather than from the config object.
-    if "skip_prepare_dataset" in sft_kwargs:
-        skip_prepare_path = "config"
-    elif "skip_prepare_dataset" in trainer_params:
-        trainer_kwargs["skip_prepare_dataset"] = True
-        skip_prepare_path = "trainer"
-    else:  # TRL <= 0.16: dataset_kwargs carries the flag
-        trainer_kwargs["dataset_kwargs"] = {"skip_prepare_dataset": True}
-        skip_prepare_path = "trainer.dataset_kwargs"
+    extra_trainer_kwargs, skip_prepare_path = resolve_sft_skip_prepare(sft_kwargs, trainer_params)
+    trainer_kwargs.update(extra_trainer_kwargs)
 
     trainer = SFTTrainer(**trainer_kwargs)
 

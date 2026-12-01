@@ -205,23 +205,8 @@ def evaluate_lcb_functional_problem(
     timeout_sec: float = 5.0,
 ) -> dict[str, Any]:
     """Judge one held-out problem; `judged=False` marks a benchmark-side problem, not a model error."""
-    code = extract_python_code(model_response)
-    if not code:
-        row = _base_row(problem)
-        row.update(
-            {"passed": False, "judged": True, "status": "failed", "error_type": "NoCodeBlockError", "stderr": "No Python code block extracted."}
-        )
-        return row
-
-    # Judging mode: `sys`/`pathlib` allowed, termination shortcuts blocked.
-    is_safe, unsafe_reasons = check_safe_python_ast(code, strict=False)
-    if not is_safe:
-        row = _base_row(problem)
-        row.update(
-            {"passed": False, "judged": True, "status": "failed", "error_type": "DangerousCodeError", "stderr": "; ".join(unsafe_reasons)}
-        )
-        return row
-
+    # Validate benchmark-side judgeability first so an unjudgeable row is consistently excluded
+    # from every arm's denominator regardless of what the model produced.
     if is_design_problem(problem):
         return _unsupported(problem, "DesignProblem", "Design rows are operation sequences, not functional calls.")
 
@@ -245,6 +230,23 @@ def evaluate_lcb_functional_problem(
     parsed_cases, parse_err = _parse_cases(func_cases)
     if parse_err is not None:
         return _unsupported(problem, "TestCaseParseError", parse_err)
+
+    code = extract_python_code(model_response)
+    if not code:
+        row = _base_row(problem)
+        row.update(
+            {"passed": False, "judged": True, "status": "failed", "error_type": "NoCodeBlockError", "stderr": "No Python code block extracted."}
+        )
+        return row
+
+    # Judging mode: `sys`/`pathlib` allowed, termination shortcuts blocked.
+    is_safe, unsafe_reasons = check_safe_python_ast(code, strict=False)
+    if not is_safe:
+        row = _base_row(problem)
+        row.update(
+            {"passed": False, "judged": True, "status": "failed", "error_type": "DangerousCodeError", "stderr": "; ".join(unsafe_reasons)}
+        )
+        return row
 
     prefixed_code = "import json\nfrom typing import *\n\n" + code
     test_harness = (
