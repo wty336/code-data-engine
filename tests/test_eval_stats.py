@@ -7,6 +7,7 @@ from src.evaluation.stats import (
     bootstrap_pass_at_1_ci,
     load_evalplus_task_outcomes,
     paired_mcnemar_test,
+    wilson_ci,
 )
 
 
@@ -50,3 +51,11 @@ def test_load_evalplus_task_outcomes_parses_base_and_plus(tmp_path: Path) -> Non
     base_map, plus_map = load_evalplus_task_outcomes(p)
     assert base_map == {"HumanEval/0": True, "HumanEval/1": True}
     assert plus_map == {"HumanEval/0": True, "HumanEval/1": False}
+
+
+def test_wilson_ci_bounds_and_width() -> None:
+    lo, hi = wilson_ci(0.5, n=200, confidence_level=0.95)
+    assert 0.42 <= lo <= 0.44
+    assert 0.56 <= hi <= 0.58
+    lo400, hi400 = wilson_ci(0.5, n=400, confidence_level=0.95)
+    assert (hi400 - lo400) < (hi - lo)

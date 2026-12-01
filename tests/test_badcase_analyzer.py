@@ -68,6 +68,8 @@ def test_stage3_report_writer_emits_ci_mcnemar_and_noise_band(tmp_path: Path) ->
     assert "配对 McNemar 检验" in txt
     assert "统计噪声带" in txt
     assert "LiveCodeBench" in txt
+    assert "Wilson CI" in txt
+    assert "45.00% [" in txt
 
 
 def test_run_report_discover_eval_dir_and_lm_eval_nested_json(tmp_path: Path) -> None:

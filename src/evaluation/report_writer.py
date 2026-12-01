@@ -8,6 +8,7 @@ from src.evaluation.stats import (
     bootstrap_pass_at_1_ci,
     holm_bonferroni,
     paired_mcnemar_test,
+    wilson_ci,
 )
 
 
@@ -42,8 +43,13 @@ def _fmt_pct_ci(
     return f"{m:.2%} [{lo:.2%}, {hi:.2%}]"
 
 
-def _fmt_opt_pct(val: float | None) -> str:
-    return f"{val:.2%}" if val is not None else "—"
+def _fmt_opt_pct(val: float | None, n: int | None = None, confidence_level: float = 0.95) -> str:
+    if val is None:
+        return "—"
+    if n is not None and n > 0:
+        lo, hi = wilson_ci(val, n=n, confidence_level=confidence_level)
+        return f"{val:.2%} [{lo:.2%}, {hi:.2%}]"
+    return f"{val:.2%}"
 
 
 def write_stage3_eval_report(
@@ -57,6 +63,8 @@ def write_stage3_eval_report(
     training_budget: dict[str, Any] | None = None,
     confidence_level: float = 0.95,
     lcb_excluded: dict[str, int] | None = None,
+    gsm8k_n: int = 200,
+    mmlu_n: int = 400,
 ) -> Path:
     by_name = {b.arm_name: b for b in bundles}
     lines = [
@@ -66,8 +74,8 @@ def write_stage3_eval_report(
             "所有实验臂（含 `Exp 0` 锚点）使用同一份非思考 ChatML tokenizer 与同一套评测命令。\n"
         ),
         "## 1. 全矩阵评测总表（EvalPlus 合并 542 题 Micro Pass@1 + LiveCodeBench Holdout + 通用防遗忘）\n",
-        f"| 实验臂 | 角色 | 合并 542 题 Micro Pass@1 ({confidence_level:.0%} CI) | MBPP+ (378) | HumanEval+ (164) | LiveCodeBench Holdout (95% CI) | GSM8K | MMLU |",
-        "| :--- | :--- | :---: | :---: | :---: | :---: | ---: | ---: |",
+        f"| 实验臂 | 角色 | 合并 542 题 Micro Pass@1 ({confidence_level:.0%} CI) | MBPP+ (378) | HumanEval+ (164) | LiveCodeBench Holdout (95% CI) | GSM8K (n={gsm8k_n}, {confidence_level:.0%} Wilson CI) | MMLU (n={mmlu_n}, {confidence_level:.0%} Wilson CI) |",
+        "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     excl_by_arm = lcb_excluded or {}
     for b in bundles:
@@ -78,7 +86,8 @@ def write_stage3_eval_report(
             f"| {b.arm_name} | {b.role} | {_fmt_pct_ci(merged, n_resamples, seed, confidence_level)} | "
             f"{_fmt_pct_ci(b.mbpp_plus, n_resamples, seed, confidence_level)} | "
             f"{_fmt_pct_ci(b.humaneval_plus, n_resamples, seed, confidence_level)} | "
-            f"{lcb_cell} | {_fmt_opt_pct(b.gsm8k_acc)} | {_fmt_opt_pct(b.mmlu_acc)} |"
+            f"{lcb_cell} | {_fmt_opt_pct(b.gsm8k_acc, n=gsm8k_n, confidence_level=confidence_level)} | "
+            f"{_fmt_opt_pct(b.mmlu_acc, n=mmlu_n, confidence_level=confidence_level)} |"
         )
         if excluded:
             lines.append(

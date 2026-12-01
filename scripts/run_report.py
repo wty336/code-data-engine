@@ -216,6 +216,7 @@ def main() -> None:
     if not training_budget["rows"]:
         print("[report] no train_meta.json found under checkpoints/; the budget table will be omitted", flush=True)
 
+    lm_cfg = eval_cfg.get("lm_eval", {})
     out = write_stage3_eval_report(
         report_path=args.report_path,
         bundles=bundles,
@@ -226,6 +227,8 @@ def main() -> None:
         confidence_level=float(eval_cfg.get("confidence_level", 0.95)),
         seed=int(cfg["seed"]),
         training_budget=training_budget if training_budget["rows"] else None,
+        gsm8k_n=int(lm_cfg.get("gsm8k_limit", 200)),
+        mmlu_n=int(lm_cfg.get("mmlu_limit", 400)),
     )
     print(f"Stage 3 evaluation report written to {out}", flush=True)
 

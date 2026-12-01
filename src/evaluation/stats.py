@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import binomtest, chi2
+from scipy.stats import binomtest, chi2, norm
 
 
 @dataclass
@@ -47,6 +47,19 @@ def bootstrap_pass_at_1_ci(
     lo = float(np.quantile(means, alpha))
     hi = float(np.quantile(means, 1.0 - alpha))
     return round(point, 4), round(lo, 4), round(hi, 4)
+
+
+def wilson_ci(acc: float, n: int, confidence_level: float = 0.95) -> tuple[float, float]:
+    """Compute Wilson score confidence interval (lo, hi) for a binomial proportion."""
+    if n <= 0:
+        raise ValueError(f"wilson_ci requires n > 0, got {n}")
+    p = min(1.0, max(0.0, float(acc)))
+    z = float(norm.ppf(1.0 - (1.0 - confidence_level) / 2.0))
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    half = (z * float(np.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n))) / denom
+    return round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)
 
 
 def holm_bonferroni(p_values: Sequence[float]) -> list[float]:

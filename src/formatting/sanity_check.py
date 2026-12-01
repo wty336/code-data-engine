@@ -55,6 +55,9 @@ def build_chatml_ids_and_labels(
     im_start_id = im_start_ids[0]
     im_end_id = im_end_ids[0]
 
+    sys_turns = 0
+    user_turns = 0
+    asst_turns = 0
     sys_text = ""
     user_text = ""
     asst_text = ""
@@ -62,11 +65,21 @@ def build_chatml_ids_and_labels(
         role = msg.get("from") or msg.get("role")
         val = str(msg.get("value") if "value" in msg else msg.get("content", ""))
         if role == "system":
+            sys_turns += 1
             sys_text = val
         elif role in ("human", "user"):
+            user_turns += 1
             user_text = val
         elif role in ("gpt", "assistant"):
+            asst_turns += 1
             asst_text = val
+        else:
+            raise SanityCheckError(f"Unsupported conversation role {role!r}; expected system/human/gpt")
+
+    if sys_turns > 1 or user_turns != 1 or asst_turns != 1:
+        raise SanityCheckError(
+            f"Single-turn ChatML contract violated (system={sys_turns}, user={user_turns}, assistant={asst_turns})"
+        )
 
     if not user_text or not asst_text:
         raise SanityCheckError("Conversation missing required human/user or gpt/assistant turn")

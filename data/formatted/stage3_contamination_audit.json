@@ -1,0 +1,352 @@
+[
+  {
+    "arm": "exp1_dirty_8k",
+    "total_rows": 8000,
+    "prompt_10gram_hits": 40,
+    "solution_10gram_hits": 200,
+    "any_10gram_hits": 236,
+    "any_hit_rate": 0.0295,
+    "examples": [
+      {
+        "sample_id": "code_alpaca_006900",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/18"
+      },
+      {
+        "sample_id": "evol_instruct_code_014152",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "evol_instruct_code_005783",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "evol_instruct_code_015010",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "evol_instruct_code_004877",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "evol_instruct_code_006979",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "733"
+      },
+      {
+        "sample_id": "magicoder_oss_008397",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "HumanEval/20",
+        "solution_hit": "306"
+      },
+      {
+        "sample_id": "evol_instruct_code_014178",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "HumanEval/90",
+        "solution_hit": ""
+      },
+      {
+        "sample_id": "code_alpaca_012236",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "721"
+      },
+      {
+        "sample_id": "evol_instruct_code_007689",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "67"
+      }
+    ]
+  },
+  {
+    "arm": "exp1_prime_dirty_2k",
+    "total_rows": 2350,
+    "prompt_10gram_hits": 15,
+    "solution_10gram_hits": 59,
+    "any_10gram_hits": 72,
+    "any_hit_rate": 0.0306,
+    "examples": [
+      {
+        "sample_id": "evol_instruct_code_000494",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/129"
+      },
+      {
+        "sample_id": "evol_instruct_code_005783",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "code_alpaca_019282",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "245"
+      },
+      {
+        "sample_id": "evol_instruct_code_005488",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "magicoder_oss_012291",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "HumanEval/20",
+        "solution_hit": ""
+      },
+      {
+        "sample_id": "evol_instruct_code_004356",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "296"
+      },
+      {
+        "sample_id": "evol_instruct_code_012967",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "564"
+      },
+      {
+        "sample_id": "magicoder_oss_008397",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "HumanEval/20",
+        "solution_hit": "306"
+      },
+      {
+        "sample_id": "evol_instruct_code_007737",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "67"
+      },
+      {
+        "sample_id": "evol_instruct_code_005444",
+        "origin": "raw_dirty_python",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      }
+    ]
+  },
+  {
+    "arm": "exp2a_clean_2k",
+    "total_rows": 2350,
+    "prompt_10gram_hits": 0,
+    "solution_10gram_hits": 37,
+    "any_10gram_hits": 37,
+    "any_hit_rate": 0.0157,
+    "examples": [
+      {
+        "sample_id": "evol_instruct_code_009269",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "code_alpaca_001728",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/109"
+      },
+      {
+        "sample_id": "evol_instruct_code_003217",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "evol_instruct_code_018413",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "magicoder_oss_003059",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "564"
+      },
+      {
+        "sample_id": "code_alpaca_000100",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "296"
+      },
+      {
+        "sample_id": "code_alpaca_009943",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/132"
+      },
+      {
+        "sample_id": "evol_instruct_code_004672",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "296"
+      },
+      {
+        "sample_id": "evol_instruct_code_012871",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "245"
+      },
+      {
+        "sample_id": "evol_instruct_code_004973",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      }
+    ]
+  },
+  {
+    "arm": "exp2b_mix_2k",
+    "total_rows": 2350,
+    "prompt_10gram_hits": 0,
+    "solution_10gram_hits": 39,
+    "any_10gram_hits": 39,
+    "any_hit_rate": 0.0166,
+    "examples": [
+      {
+        "sample_id": "evol_instruct_code_009269",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "synth_w2_01048",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "306"
+      },
+      {
+        "sample_id": "code_alpaca_013231",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "synth_w2_01780",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "9"
+      },
+      {
+        "sample_id": "synth_02835",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "592"
+      },
+      {
+        "sample_id": "synth_02565",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/124"
+      },
+      {
+        "sample_id": "synth_w2_01129",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/39"
+      },
+      {
+        "sample_id": "synth_w2_01762",
+        "origin": "verifiable_sft",
+        "prompt_hit": "",
+        "solution_hit": "721"
+      },
+      {
+        "sample_id": "evol_instruct_code_018413",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "605"
+      },
+      {
+        "sample_id": "code_alpaca_017429",
+        "origin": "real_clean",
+        "prompt_hit": "",
+        "solution_hit": "245"
+      }
+    ]
+  },
+  {
+    "arm": "verifiable_rl_pool",
+    "total_rows": 1070,
+    "prompt_10gram_hits": 0,
+    "solution_10gram_hits": 19,
+    "any_10gram_hits": 19,
+    "any_hit_rate": 0.0178,
+    "examples": [
+      {
+        "sample_id": "synth_w2_00306",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "9"
+      },
+      {
+        "sample_id": "synth_01360",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/129"
+      },
+      {
+        "sample_id": "synth_w2_01634",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247"
+      },
+      {
+        "sample_id": "synth_w2_01577",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "239"
+      },
+      {
+        "sample_id": "synth_02416",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247"
+      },
+      {
+        "sample_id": "synth_02955",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247"
+      },
+      {
+        "sample_id": "synth_w2_00382",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "247"
+      },
+      {
+        "sample_id": "synth_w2_01955",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "592"
+      },
+      {
+        "sample_id": "synth_w2_01574",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/129"
+      },
+      {
+        "sample_id": "synth_w2_01453",
+        "origin": "",
+        "prompt_hit": "",
+        "solution_hit": "HumanEval/39"
+      }
+    ]
+  }
+]

@@ -88,3 +88,16 @@ def test_blocking_sanity_check_passes_clean_and_blocks_bad_truncation() -> None:
             tokenizer=tok,
             config=SanityCheckConfig(max_seq_len=32, max_truncation_rate=0.02),
         )
+
+
+def test_build_chatml_rejects_multi_turn_instead_of_silently_dropping_history() -> None:
+    tok = MockQwenTokenizer()
+    multi_turn = [
+        {"from": "system", "value": "Sys"},
+        {"from": "human", "value": "Turn 1"},
+        {"from": "gpt", "value": "Ans 1"},
+        {"from": "human", "value": "Turn 2"},
+        {"from": "gpt", "value": "Ans 2"},
+    ]
+    with pytest.raises(SanityCheckError, match="Single-turn"):
+        build_chatml_ids_and_labels(multi_turn, tok)
