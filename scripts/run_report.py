@@ -160,17 +160,63 @@ def build_methodology_notes(
     return notes
 
 
+def _resolve_lm_eval_json(path: Path) -> Path | None:
+    """Newest lm_eval results file for a task directory (or the file itself)."""
+    if not path.exists():
+        return None
+    if not path.is_dir():
+        return path
+    for pattern in ("results*.json", "*.json"):
+        candidates = sorted(path.rglob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+        if candidates:
+            return candidates[0]
+    return None
+
+
+def load_lm_eval_n(path: Path, task_prefix: str) -> int | None:
+    """Effective number of scored examples, summed over the task or its subtasks.
+
+    lm_eval records this per task; it is not `--limit`, because MMLU is a group of 57 subtasks and a
+    `--limit 100` scores 100 items in each of them. Using the limit as n made the MMLU Wilson
+    interval roughly 7x too wide (73.86% +- 8.5pp instead of +- 1.2pp).
+    """
+    target = _resolve_lm_eval_json(path) if path else None
+    if target is None:
+        return None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    samples = data.get("n-samples") or {}
+    if task_prefix in samples:
+        effective = int(samples[task_prefix].get("effective") or 0)
+        if effective:
+            return effective
+    total = sum(
+        int(v.get("effective") or 0) for k, v in samples.items() if k.startswith(task_prefix)
+    )
+    return total or None
+
+
+
+def _measured_n(entries: list[dict[str, Any]], key: str, fallback: int) -> int:
+    """First arm that actually reported a count wins; the config limit is only a fallback."""
+    for entry in entries:
+        raw = entry.get(key)
+        if not raw:
+            continue
+        n = load_lm_eval_n(Path(raw), "gsm8k" if key.startswith("gsm8k") else "mmlu")
+        if n:
+            return n
+    return fallback
+
+
 def load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
     if not path.exists():
         return None
-    target_json = path
-    if path.is_dir():
-        candidates = sorted(path.rglob("results*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not candidates:
-            candidates = sorted(path.rglob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-        if not candidates:
-            return None
-        target_json = candidates[0]
+    target_json = _resolve_lm_eval_json(path)
+    if target_json is None:
+        return None
     data = json.loads(target_json.read_text(encoding="utf-8"))
     results = data.get("results", {})
     for key, val in results.items():
@@ -305,8 +351,8 @@ def main() -> None:
         confidence_level=float(eval_cfg.get("confidence_level", 0.95)),
         seed=int(cfg["seed"]),
         training_budget=training_budget if training_budget["rows"] else None,
-        gsm8k_n=int(lm_cfg.get("gsm8k_limit", 200)),
-        mmlu_n=int(lm_cfg.get("mmlu_limit", 400)),
+        gsm8k_n=_measured_n(index.get("arms", []), "gsm8k_json", int(lm_cfg.get("gsm8k_limit", 200))),
+        mmlu_n=_measured_n(index.get("arms", []), "mmlu_json", int(lm_cfg.get("mmlu_limit", 400))),
         methodology_notes=methodology_notes,
     )
     print(f"Stage 3 evaluation report written to {out}", flush=True)
