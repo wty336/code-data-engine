@@ -243,3 +243,14 @@ def test_build_methodology_notes_reads_protocol_and_audit_files(tmp_path: Path) 
     (eval_dir / ".lm_eval_fewshot_multiturn").write_text("0\n", encoding="utf-8")
     notes_off = build_methodology_notes(eval_dir, fmt_dir, ckpt_dir)
     assert "未启用 `--fewshot_as_multiturn`" in "\n".join(notes_off)
+
+    # Exp 1 equal-step budget note must reflect max_steps=70 without printing epochs=None
+    exp1_ckpt = ckpt_dir / "exp1_dirty_8k_s42"
+    exp1_ckpt.mkdir()
+    (exp1_ckpt / "train_meta.json").write_text(
+        json.dumps({"max_steps": 70, "total_train_steps": 70, "epochs_equivalent": 0.97}),
+        encoding="utf-8",
+    )
+    notes_exp1 = "\n".join(build_methodology_notes(eval_dir, fmt_dir, ckpt_dir))
+    assert "max_steps=70" in notes_exp1
+    assert "None" not in notes_exp1

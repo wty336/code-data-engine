@@ -76,7 +76,11 @@ run_preflight() {
 }
 
 merge_lora() {
-  local base_model="$1" adapter_dir="$2" export_dir="$3"
+  local base_model="$1" adapter_dir="$2" export_dir="$3" eval_tag="${4:-}"
+  if [ -n "${eval_tag}" ] && [ -f "outputs/eval/${eval_tag}/.done" ] && [ "${FORCE}" != "1" ] && [ "${export_dir}" != "${MERGED_BASE}" ]; then
+    echo "[Skip] merge ${export_dir} (eval ${eval_tag} already done)"
+    return 0
+  fi
   python scripts/merge_lora.py \
     --base-model "${base_model}" \
     --adapter-dir "${adapter_dir}" \
@@ -237,7 +241,7 @@ if should_run sft; then
 
   step_banner "[3/6] SFT arms (Exp 1 + two-seed Exp 1' / Exp 2a / Exp 2b)"
   run_sft train_configs/a800_sft_exp1_dirty8k.yaml "" "checkpoints/exp1_dirty_8k_s42"
-  merge_lora "${BASE_MODEL}" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
+  merge_lora "${BASE_MODEL}" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged" "exp1_dirty_8k_s42"
   eval_model_full "exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
 
   for seed in 42 123; do
@@ -248,7 +252,7 @@ if should_run sft; then
       ckpt="checkpoints/${arm_id}_s${seed}"
       merged="${ckpt}_merged"
       run_sft "${cfg}" "${seed}" "${ckpt}"
-      merge_lora "${BASE_MODEL}" "${ckpt}" "${merged}"
+      merge_lora "${BASE_MODEL}" "${ckpt}" "${merged}" "${arm_id}_s${seed}"
       eval_model_full "${arm_id}_s${seed}" "${merged}"
     done
   done
@@ -262,18 +266,18 @@ fi
 if should_run dpo; then
   step_banner "[5/6] Exp 3a on-policy DPO"
   run_dpo train_configs/a800_dpo_exp3a_onpolicy.yaml "${MERGED_BASE}" "checkpoints/exp3a_onpolicy_dpo_s42"
-  merge_lora "${MERGED_BASE}" "checkpoints/exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged" "exp3a_onpolicy_dpo_s42"
   eval_model_full "exp3a_onpolicy_dpo_s42" "checkpoints/exp3a_onpolicy_dpo_s42_merged"
 fi
 
 if should_run grpo; then
   step_banner "[6/6] Exp 3b GRPO ablation (pass@8 filtered vs equal-step random)"
   run_grpo train_configs/a800_grpo_exp3b_filtered.yaml "checkpoints/exp3b_grpo_filtered_s42"
-  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged" "exp3b_grpo_filtered_s42"
   eval_model_full "exp3b_grpo_filtered_s42" "checkpoints/exp3b_grpo_filtered_s42_merged"
 
   run_grpo train_configs/a800_grpo_exp3b_random.yaml "checkpoints/exp3b_grpo_random_s42"
-  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
+  merge_lora "${MERGED_BASE}" "checkpoints/exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged" "exp3b_grpo_random_s42"
   eval_model_full "exp3b_grpo_random_s42" "checkpoints/exp3b_grpo_random_s42_merged"
 fi
 

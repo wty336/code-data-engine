@@ -88,7 +88,7 @@ def build_training_budget(checkpoints_dir: Path) -> dict[str, Any]:
         "notes": [
             "等效 epoch 数 = `steps * global_batch_size / packed_sequences`，由 `train_meta.json` 回算。",
             "`packed_sequences` 是打包后的序列数（packing=true 后每条约 3072 token），不是原始样本数。",
-            "`Exp 1` (8K 脏池) 按 `num_train_epochs=2.0` 作为“多而脏上限”非等步数参考（配置同时保留 `save_steps=70` 等步检查点）；严格等步数质量/合成归因以 `Exp 1'` (`max_steps=70`) 为起点。",
+            "四组 SFT 臂（`Exp 1` / `Exp 1'` / `Exp 2a` / `Exp 2b`）均采用统一 `max_steps=70` 的等 token 预算；`Exp 1` 约覆盖 8K 脏池 1 个 epoch，`Exp 1'`/`2a`/`2b` 为同样本量（2K+350）因果对照。",
         ],
     }
 
@@ -104,15 +104,25 @@ def build_methodology_notes(
     exp1_meta_path = checkpoints_dir / "exp1_dirty_8k_s42" / "train_meta.json"
     if exp1_meta_path.exists():
         meta = json.loads(exp1_meta_path.read_text(encoding="utf-8"))
-        notes.append(
-            f"**`Exp 1` 算力预算口径**：`Exp 1` 实际运行 `{meta.get('total_train_steps')}` 步"
-            f"（`epochs={meta.get('num_train_epochs')}`），作为“多而脏上限”非等步数参考（`save_steps=70` 另存有同算力检查点）；"
-            "严格等步数数据质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b`（同 `max_steps`）为准。"
-        )
+        if meta.get("max_steps") is not None:
+            eq = meta.get("epochs_equivalent")
+            eq_str = f"（等效 `{eq}` epoch）" if eq is not None else ""
+            notes.append(
+                f"**`Exp 1` 算力预算口径**：`Exp 1` 与 `Exp 1'` / `Exp 2a` / `Exp 2b` 统一按 "
+                f"`max_steps={meta.get('max_steps')}`（实跑 `{meta.get('total_train_steps')}` 步{eq_str}）"
+                "对齐等 token 预算，四臂输入 token 总量一致，数据构成为唯一变量。"
+            )
+        else:
+            notes.append(
+                f"**`Exp 1` 算力预算口径**：`Exp 1` 实际运行 `{meta.get('total_train_steps')}` 步"
+                f"（`epochs={meta.get('num_train_epochs')}`），作为“多而脏上限”非等步数参考；"
+                "严格等步数数据质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b`（同 `max_steps`）为准。"
+            )
     else:
         notes.append(
-            "**`Exp 1` 算力预算口径**：`Exp 1` 采用 `num_train_epochs: 2.0`（保留 `save_steps: 70` 检查点）作为“多而脏上限”非等步数参考；"
-            "严格等步数质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b`（同 `max_steps`）为准。"
+            "**`Exp 1` 算力预算口径**：四组 SFT 臂（`Exp 1` / `Exp 1'` / `Exp 2a` / `Exp 2b`）统一按 "
+            "`max_steps=70` 对齐等 token 预算（`Exp 1` 约覆盖 8K 脏池 1 个 epoch）；"
+            "同数据量质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b` 为主链。"
         )
 
     multiturn_flag_file = eval_dir / ".lm_eval_fewshot_multiturn"

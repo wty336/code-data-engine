@@ -268,18 +268,22 @@ def _budget_lines(
             else "（预算参数未传入，步数按 token 总量推导）"
         ),
         "",
-        "> 说明：报告中的“epoch 数”由 `total_tokens / (cutoff_len * eff_bs)` 推出，"
-        "不是固定值；实际训练步数以各 `train_configs/*.yaml` 的 `max_steps` 为准。",
+        (
+            "> 说明：报告中的“epoch 数”由 `total_tokens / (cutoff_len * eff_bs)` 推出，"
+            "不是固定值；实际训练步数以各 `train_configs/*.yaml` 的 `max_steps` 为准。"
+        ),
     ]
     if configured_max_steps is None or not cutoff_len or not effective_batch_size:
         return fallback
     budget = int(configured_max_steps) * int(cutoff_len) * int(effective_batch_size)
     out = [
-        "- **四臂统一训练预算**："
-        f"`max_steps={configured_max_steps}`、`eff_bs={effective_batch_size}`、`cutoff_len={cutoff_len}`、"
-        f"`packing=true` → 每臂 "
-        f"`{configured_max_steps} x {effective_batch_size} x {cutoff_len}` = **{budget:,} token**，"
-        "四个臂吃进同样多的 token，数据构成是唯一变量。",
+        (
+            "- **四臂统一训练预算**："
+            f"`max_steps={configured_max_steps}`、`eff_bs={effective_batch_size}`、`cutoff_len={cutoff_len}`、"
+            f"`packing=true` → 每臂 "
+            f"`{configured_max_steps} x {effective_batch_size} x {cutoff_len}` = **{budget:,} token**，"
+            "四个臂吃进同样多的 token，数据构成是唯一变量。"
+        ),
         "",
         "| 实验臂 | packing 后每 epoch 步数 | 统一预算下的等效 epoch |",
         "| :--- | ---: | ---: |",
