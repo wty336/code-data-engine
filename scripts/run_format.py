@@ -118,6 +118,7 @@ def main() -> None:
             cutoff_len=int(cfg["formatting"]["cutoff_len"]),
             effective_batch_size=int(cfg["formatting"]["effective_batch_size"]),
             target_epochs=float(cfg["formatting"]["target_epochs_for_budget"]),
+            configured_max_steps=int(cfg["formatting"]["unified_max_steps"]),
         )
 
     write_manifest(

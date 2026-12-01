@@ -319,6 +319,22 @@ def test_sanity_report_does_not_hardcode_three_epochs(tmp_path: Path) -> None:
     assert "eff_bs=16" in text and "target_epochs=3.0" in text
     assert "不是固定值" in text
 
+    # With a pinned budget the report must state what the arms actually run, not the derivation.
+    result["total_tokens"] = 822300
+    out2 = write_sanity_check_report(
+        tmp_path / "sanity_budget.md",
+        results=[result],
+        recommended_max_steps=61,
+        cutoff_len=3072,
+        effective_batch_size=16,
+        target_epochs=3.0,
+        configured_max_steps=70,
+    )
+    text2 = out2.read_text(encoding="utf-8")
+    assert "四臂统一训练预算" in text2
+    assert "unified_max_steps=70" in text2
+    assert "| `exp2a_clean_2k` | 17 | 4.12 |" in text2
+
 
 # ------------------------------------------------------------------------------------------------
 # P1-11  statistics: no empty-sample 0%, no silent ID shrink, Holm correction

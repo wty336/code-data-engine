@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -230,6 +231,7 @@ def run_blocking_sanity_check(
         "arm": arm_name,
         "passed": True,
         "count": len(rows),
+        "total_tokens": int(sum(lengths)),
         "duplicate_bos_count": dup_bos_count,
         "prompt_mask_rate": round(prompt_mask_ok / len(rows), 4),
         "im_end_supervised_rate": round(im_end_supervised_ok / len(rows), 4),
@@ -246,6 +248,67 @@ def run_blocking_sanity_check(
     }
 
 
+
+def _budget_lines(
+    results: list[dict[str, Any]],
+    recommended_max_steps: int,
+    configured_max_steps: int | None,
+    cutoff_len: int | None,
+    effective_batch_size: int | None,
+    target_epochs: float | None,
+) -> list[str]:
+    """Report the budget the arms actually run, not just the target-epochs derivation."""
+    fallback = [
+        "- **同 Token 预算对齐建议统一 `max_steps`**："
+        f"**`{recommended_max_steps}`**"
+        + (
+            f"（`packing=true, cutoff_len={cutoff_len}, eff_bs={effective_batch_size}, "
+            f"target_epochs={target_epochs}`）"
+            if cutoff_len is not None and effective_batch_size is not None and target_epochs is not None
+            else "（预算参数未传入，步数按 token 总量推导）"
+        ),
+        "",
+        "> 说明：报告中的“epoch 数”由 `total_tokens / (cutoff_len * eff_bs)` 推出，"
+        "不是固定值；实际训练步数以各 `train_configs/*.yaml` 的 `max_steps` 为准。",
+    ]
+    if configured_max_steps is None or not cutoff_len or not effective_batch_size:
+        return fallback
+    budget = int(configured_max_steps) * int(cutoff_len) * int(effective_batch_size)
+    out = [
+        "- **四臂统一训练预算**："
+        f"`max_steps={configured_max_steps}`、`eff_bs={effective_batch_size}`、`cutoff_len={cutoff_len}`、"
+        f"`packing=true` → 每臂 "
+        f"`{configured_max_steps} x {effective_batch_size} x {cutoff_len}` = **{budget:,} token**，"
+        "四个臂吃进同样多的 token，数据构成是唯一变量。",
+        "",
+        "| 实验臂 | packing 后每 epoch 步数 | 统一预算下的等效 epoch |",
+        "| :--- | ---: | ---: |",
+    ]
+    for r in results:
+        total = r.get("total_tokens")
+        if not total:
+            continue
+        blocks = int(total) // int(cutoff_len)
+        steps_per_epoch = max(1, math.ceil(blocks / int(effective_batch_size)))
+        out.append(
+            f"| `{r['arm']}` | {steps_per_epoch} | {int(configured_max_steps) / steps_per_epoch:.2f} |"
+        )
+    out.append("")
+    if target_epochs is not None:
+        out.append(
+            f"> 推导用的 `target_epochs={target_epochs}` 只决定下面的“建议步数”参考值"
+            f"（**{recommended_max_steps}**），四个臂实际都跑 `configs/experiments.yaml` 里钉住的 "
+            f"`unified_max_steps={configured_max_steps}`；等效 epoch 因此各臂不同（见上表），"
+            "这是等 token 预算而非等 epoch 的结果。"
+        )
+    else:
+        out.append(
+            f"> 四个臂实际都跑 `unified_max_steps={configured_max_steps}`；"
+            "等效 epoch 因此各臂不同（见上表），这是等 token 预算而非等 epoch 的结果。"
+        )
+    return out
+
+
 def write_sanity_check_report(
     report_path: Path,
     results: list[dict[str, Any]],
@@ -255,6 +318,7 @@ def write_sanity_check_report(
     cutoff_len: int | None = None,
     effective_batch_size: int | None = None,
     target_epochs: float | None = None,
+    configured_max_steps: int | None = None,
 ) -> Path:
     lines = [
         "# Stage 3a 入训前 Token 级 Sanity Check 体检报告\n",
@@ -275,18 +339,13 @@ def write_sanity_check_report(
     lines.extend(
         [
             "",
-            "- **同 Token 预算对齐建议统一 `max_steps`**："
-            f"**`{recommended_max_steps}`**"
-            + (
-                f"（`Exp 1'` / `Exp 2a` / `Exp 2b`，`packing=true, cutoff_len={cutoff_len}, "
-                f"eff_bs={effective_batch_size}, target_epochs={target_epochs}`）"
-                if cutoff_len is not None and effective_batch_size is not None and target_epochs is not None
-                else "（预算参数未传入，步数按 token 总量推导）"
-            ),
-            "",
-            (
-                "> 说明：报告中的“epoch 数”由 `total_tokens / (cutoff_len * eff_bs)` 推出，"
-                "不是固定值；实际训练步数以各 `train_configs/*.yaml` 的 `max_steps` 为准。"
+            *_budget_lines(
+                results=results,
+                recommended_max_steps=recommended_max_steps,
+                configured_max_steps=configured_max_steps,
+                cutoff_len=cutoff_len,
+                effective_batch_size=effective_batch_size,
+                target_epochs=target_epochs,
             ),
         ]
     )
