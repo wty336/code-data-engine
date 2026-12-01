@@ -259,3 +259,22 @@ def test_real_trl_signatures_honour_the_contract_when_trl_is_installed() -> None
     )
     assert grpo_kwargs.get("max_completion_length") or grpo_kwargs.get("max_new_tokens")
     assert grpo_kwargs.get("generation_batch_size") or grpo_kwargs.get("steps_per_generation")
+
+
+def test_sft_kwargs_declare_label_names_so_peft_does_not_strip_labels() -> None:
+    """PeftModel hides the base forward signature; without label_names the labels column is dropped."""
+    supported = {
+        "output_dir", "learning_rate", "per_device_train_batch_size", "gradient_accumulation_steps",
+        "lr_scheduler_type", "bf16", "gradient_checkpointing", "logging_steps", "save_steps",
+        "save_total_limit", "seed", "packing", "max_length", "max_seq_length", "skip_prepare_dataset",
+        "dataset_kwargs", "remove_unused_columns", "report_to", "label_names", "max_steps",
+        "warmup_steps", "warmup_ratio",
+    }
+    kwargs = build_compatible_sft_kwargs(
+        {"output_dir": "/tmp/x", "max_steps": 10, "warmup_ratio": 0.05},
+        supported,
+        {"dataset_kwargs"},
+    )
+    assert kwargs["label_names"] == ["labels"]
+    # The labels column survives only because column pruning is off for the pre-tokenized dataset.
+    assert kwargs["remove_unused_columns"] is False

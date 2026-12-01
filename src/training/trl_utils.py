@@ -264,7 +264,12 @@ def build_compatible_sft_kwargs(
         # from there. Exactly one of the two paths has to take effect — asserted after Trainer init.
         "skip_prepare_dataset": True,
         "dataset_kwargs": {"skip_prepare_dataset": True},
-        "remove_unused_columns": True,
+        # PeftModel hides the base model forward signature, so transformers cannot infer label_names
+        # and defaults to [] -- and with remove_unused_columns=True that silently drops the `labels`
+        # column before the collator runs (KeyError: 'labels'). The packed dataset already carries
+        # exactly input_ids/labels/attention_mask, so keep every column and declare labels explicitly.
+        "label_names": ["labels"],
+        "remove_unused_columns": False,
         "report_to": "none",
     }
     if cfg.get("max_steps") is not None and int(cfg["max_steps"]) > 0:
