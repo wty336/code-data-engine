@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
 
+from scripts.run_report import build_methodology_notes
 from src.common.io import read_jsonl, save_parquet, write_jsonl
 from src.evaluation.badcase_analyzer import analyze_badcases
 from src.evaluation.grpo_reward import compute_batch_execution_rewards
@@ -53,6 +55,12 @@ def test_train_configs_yaml_validity_and_unified_max_steps() -> None:
     assert dpo["lora_r"] == 32
     assert dpo["max_length"] == 3072
 
+    # Verify Exp 1 preserves equal-step checkpoint (70) while running 2.0 epochs upper bound
+    exp1 = loaded["a800_sft_exp1_dirty8k.yaml"]
+    assert exp1["num_train_epochs"] == 2.0
+    assert exp1["save_steps"] == 70
+    assert exp1["save_total_limit"] == 3
+
     # Verify GRPO filtered vs random share identical max_steps and pure binary reward
     gf = loaded["a800_grpo_exp3b_filtered.yaml"]
     gr = loaded["a800_grpo_exp3b_random.yaml"]
@@ -64,6 +72,8 @@ def test_train_configs_yaml_validity_and_unified_max_steps() -> None:
     assert "scripts/run_dpo.py" in pipeline_sh
     assert "scripts/run_grpo.py" in pipeline_sh
     assert "scripts/merge_lora.py" in pipeline_sh
+    assert "resolve_lm_eval_fewshot_flag" in pipeline_sh
+    assert "--fewshot_as_multiturn" in pipeline_sh
 
 
 def test_stage3_full_offline_smoke_pipeline(tmp_path: Path) -> None:
@@ -175,5 +185,53 @@ def test_stage3_full_offline_smoke_pipeline(tmp_path: Path) -> None:
         ],
         comparisons=[("Exp 1'", "Exp 2b")],
         badcase_summary=bc,
+        methodology_notes=["示例说明：保留 step-70 检查点"],
     )
-    assert "Exp 2b" in report.read_text(encoding="utf-8")
+    report_txt = report.read_text(encoding="utf-8")
+    assert "Exp 2b" in report_txt
+    assert "## 评测口径与局限性说明" in report_txt
+    assert "保留 step-70 检查点" in report_txt
+
+
+def test_build_methodology_notes_reads_protocol_and_audit_files(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "eval"
+    fmt_dir = tmp_path / "formatted"
+    ckpt_dir = tmp_path / "checkpoints"
+    eval_dir.mkdir()
+    fmt_dir.mkdir()
+    ckpt_dir.mkdir()
+
+    (eval_dir / ".lm_eval_fewshot_multiturn").write_text("1\n", encoding="utf-8")
+    (fmt_dir / "stage3_contamination_audit.json").write_text(
+        json.dumps(
+            [
+                {
+                    "arm": "exp2a_clean_2k",
+                    "prompt_10gram_hits": 0,
+                    "bucket_15_24": 17,
+                    "bucket_ge_25": 0,
+                    "max_shared_run": 24,
+                    "any_hit_rate": 0.0157,
+                },
+                {
+                    "arm": "verifiable_sft",
+                    "prompt_10gram_hits": 0,
+                    "bucket_15_24": 1,
+                    "bucket_ge_25": 0,
+                    "max_shared_run": 17,
+                    "any_hit_rate": 0.02,
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    notes_on = build_methodology_notes(eval_dir, fmt_dir, ckpt_dir)
+    joined_on = "\n".join(notes_on)
+    assert "--fewshot_as_multiturn" in joined_on
+    assert "17" in joined_on
+    assert "2.00%" in joined_on
+
+    (eval_dir / ".lm_eval_fewshot_multiturn").write_text("0\n", encoding="utf-8")
+    notes_off = build_methodology_notes(eval_dir, fmt_dir, ckpt_dir)
+    assert "未启用 `--fewshot_as_multiturn`" in "\n".join(notes_off)

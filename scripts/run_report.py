@@ -88,8 +88,66 @@ def build_training_budget(checkpoints_dir: Path) -> dict[str, Any]:
         "notes": [
             "等效 epoch 数 = `steps * global_batch_size / packed_sequences`，由 `train_meta.json` 回算。",
             "`packed_sequences` 是打包后的序列数（packing=true 后每条约 3072 token），不是原始样本数。",
+            "`Exp 1` (8K 脏池) 按 `num_train_epochs=2.0` 作为“多而脏上限”非等步数参考（配置同时保留 `save_steps=70` 等步检查点）；严格等步数质量/合成归因以 `Exp 1'` (`max_steps=70`) 为起点。",
         ],
     }
+
+
+def build_methodology_notes(
+    eval_dir: Path,
+    formatted_dir: Path,
+    checkpoints_dir: Path,
+) -> list[str]:
+    """Assemble factual protocol & limitation notes directly from run artifacts."""
+    notes: list[str] = []
+
+    exp1_meta_path = checkpoints_dir / "exp1_dirty_8k_s42" / "train_meta.json"
+    if exp1_meta_path.exists():
+        meta = json.loads(exp1_meta_path.read_text(encoding="utf-8"))
+        notes.append(
+            f"**`Exp 1` 算力预算口径**：`Exp 1` 实际运行 `{meta.get('total_train_steps')}` 步"
+            f"（`epochs={meta.get('num_train_epochs')}`），作为“多而脏上限”非等步数参考（`save_steps=70` 另存有同算力检查点）；"
+            "严格等步数数据质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b`（同 `max_steps`）为准。"
+        )
+    else:
+        notes.append(
+            "**`Exp 1` 算力预算口径**：`Exp 1` 采用 `num_train_epochs: 2.0`（保留 `save_steps: 70` 检查点）作为“多而脏上限”非等步数参考；"
+            "严格等步数质量与合成归因以 `Exp 1'` / `Exp 2a` / `Exp 2b`（同 `max_steps`）为准。"
+        )
+
+    multiturn_flag_file = eval_dir / ".lm_eval_fewshot_multiturn"
+    if multiturn_flag_file.exists() and multiturn_flag_file.read_text(encoding="utf-8").strip() == "1":
+        notes.append(
+            "**`GSM8K / MMLU` 5-shot 口径**：全部实验臂（含 `Exp 0`）均经过服务器实测探测并统一锁定 "
+            "`--apply_chat_template --fewshot_as_multiturn`，用于跨臂内部防遗忘对比。"
+        )
+    else:
+        notes.append(
+            "**`GSM8K / MMLU` 5-shot 口径**：全部实验臂（含 `Exp 0`）统一使用 `--apply_chat_template`"
+            "（未启用 `--fewshot_as_multiturn`，5 个 shot 拼入单条 user message）；四臂及锚点口径一致，仅作采样抽检内部防遗忘护栏，不直接对齐文献原生全量口径。"
+        )
+
+    audit_path = formatted_dir / "stage3_contamination_audit.json"
+    if audit_path.exists():
+        audit_rows = json.loads(audit_path.read_text(encoding="utf-8"))
+        by_arm = {r["arm"]: r for r in audit_rows if isinstance(r, dict) and "arm" in r}
+        e2a = by_arm.get("exp2a_clean_2k")
+        synth = by_arm.get("verifiable_sft")
+        if e2a:
+            synth_part = (
+                f"；结构上不接触 EvalPlus 的合成零假设基线 `verifiable_sft` 总命中率亦为 `{synth['any_hit_rate']:.2%}`"
+                f"（最长 `{synth['max_shared_run']}` 词）"
+                if synth
+                else ""
+            )
+            notes.append(
+                f"**污染审计局限性说明**：`exp2a_clean_2k` 对 EvalPlus 题面 10-gram 命中为 `{e2a['prompt_10gram_hits']}`、"
+                f"`≥25` 词连续重合为 `{e2a['bucket_ge_25']}`（最长 `{e2a['max_shared_run']}` 词）；"
+                f"其余 `{e2a['bucket_15_24']}` 条 `15–24` 词标准解重合主要为 `is_prime` 试除循环与双重 `for` 循环等通用 Python 惯用法碰撞{synth_part}。"
+                "为保持 `Exp 2a = Stage 1 流水线产物` 及 `Exp 2b ⊆ Exp 2a` 的严格因果定义，未作事后人工删改。"
+            )
+
+    return notes
 
 
 def load_lm_eval_acc(path: Path, task_prefix: str) -> float | None:
@@ -174,6 +232,7 @@ def main() -> None:
     eval_cfg = cfg["evaluation"]
     if args.results_index is not None:
         index: dict[str, Any] = json.loads(args.results_index.read_text(encoding="utf-8"))
+        eval_root = args.eval_dir or Path(cfg["outputs"]["eval_dir"])
     else:
         eval_root = args.eval_dir or Path(cfg["outputs"]["eval_dir"])
         index = discover_eval_index(eval_root)
@@ -216,6 +275,12 @@ def main() -> None:
     if not training_budget["rows"]:
         print("[report] no train_meta.json found under checkpoints/; the budget table will be omitted", flush=True)
 
+    methodology_notes = build_methodology_notes(
+        eval_dir=eval_root,
+        formatted_dir=Path(cfg["outputs"]["formatted_dir"]),
+        checkpoints_dir=Path("checkpoints"),
+    )
+
     lm_cfg = eval_cfg.get("lm_eval", {})
     out = write_stage3_eval_report(
         report_path=args.report_path,
@@ -229,6 +294,7 @@ def main() -> None:
         training_budget=training_budget if training_budget["rows"] else None,
         gsm8k_n=int(lm_cfg.get("gsm8k_limit", 200)),
         mmlu_n=int(lm_cfg.get("mmlu_limit", 400)),
+        methodology_notes=methodology_notes,
     )
     print(f"Stage 3 evaluation report written to {out}", flush=True)
 

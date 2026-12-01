@@ -18,5 +18,5 @@ warmup_ratio: 0.05
 bf16: true
 gradient_checkpointing: true
 logging_steps: 10
-save_steps: 80
-save_total_limit: 2
+save_steps: 70
+save_total_limit: 3

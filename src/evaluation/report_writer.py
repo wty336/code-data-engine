@@ -65,6 +65,7 @@ def write_stage3_eval_report(
     lcb_excluded: dict[str, int] | None = None,
     gsm8k_n: int = 200,
     mmlu_n: int = 400,
+    methodology_notes: list[str] | None = None,
 ) -> Path:
     by_name = {b.arm_name: b for b in bundles}
     lines = [
@@ -197,6 +198,11 @@ def write_stage3_eval_report(
                 f"`{row['schedule']}` | {row['steps']} | {row['epochs']:.2f} |"
             )
         for note in training_budget.get("notes") or []:
+            lines.append(f"- {note}")
+
+    if methodology_notes:
+        lines.extend(["", "## 评测口径与局限性说明\n"])
+        for note in methodology_notes:
             lines.append(f"- {note}")
 
     report_path.parent.mkdir(parents=True, exist_ok=True)

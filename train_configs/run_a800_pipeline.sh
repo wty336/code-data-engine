@@ -20,6 +20,7 @@ SMOKE="${SMOKE:-0}"
 RESUME="${RESUME:-0}"
 FORCE="${FORCE:-0}"
 SKIP_PREFLIGHT="${SKIP_PREFLIGHT:-0}"
+FEWSHOT_MULTITURN="${FEWSHOT_MULTITURN:-auto}"  # auto | 1 | 0
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
 MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
@@ -105,6 +106,45 @@ run_grpo() {
   python scripts/run_grpo.py "${extra[@]}"
 }
 
+resolve_lm_eval_fewshot_flag() {
+  # Probe --fewshot_as_multiturn once (on first eval, or obey explicit 0/1) and lock the result under
+  # outputs/eval/.lm_eval_fewshot_multiturn so all 11 arms use identical lm_eval flags.
+  local model_dir="$1"
+  local cache_file="outputs/eval/.lm_eval_fewshot_multiturn"
+  mkdir -p "outputs/eval"
+
+  if [ "${FEWSHOT_MULTITURN}" = "1" ]; then
+    printf "1\n" > "${cache_file}"
+  elif [ "${FEWSHOT_MULTITURN}" = "0" ]; then
+    printf "0\n" > "${cache_file}"
+  elif [ ! -f "${cache_file}" ]; then
+    local supported="0"
+    if lm_eval --help 2>&1 | grep -q -- "--fewshot_as_multiturn"; then
+      local probe_dir="/tmp/lm_eval_multiturn_probe"
+      rm -rf "${probe_dir}"
+      if lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
+          --tasks gsm8k --limit 2 --seed 42 --apply_chat_template --fewshot_as_multiturn \
+          --output_path "${probe_dir}/gsm8k" && \
+         lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
+          --tasks mmlu --limit 2 --seed 42 --apply_chat_template --fewshot_as_multiturn \
+          --output_path "${probe_dir}/mmlu"; then
+        supported="1"
+      fi
+      rm -rf "${probe_dir}"
+    fi
+    printf "%s\n" "${supported}" > "${cache_file}"
+  fi
+
+  local enabled
+  enabled="$(tr -d '[:space:]' < "${cache_file}")"
+  if [ "${enabled}" = "1" ]; then
+    echo "[lm_eval] locked protocol: --apply_chat_template --fewshot_as_multiturn" >&2
+    printf -- "--fewshot_as_multiturn\n"
+  else
+    echo "[lm_eval] locked protocol: --apply_chat_template (single-turn 5-shot fallback)" >&2
+  fi
+}
+
 eval_model_full() {
   # One protocol for every arm, including the Exp 0 anchor: same no-think ChatML tokenizer, same
   # commands, same limits. Only the weights differ.
@@ -114,13 +154,20 @@ eval_model_full() {
   step_banner "eval ${tag}"
   mkdir -p "${out_dir}"
 
+  local lm_eval_extra=()
+  local multiturn_flag
+  multiturn_flag="$(resolve_lm_eval_fewshot_flag "${model_dir}")"
+  if [ -n "${multiturn_flag}" ]; then
+    lm_eval_extra+=("${multiturn_flag}")
+  fi
+
   evalplus.evaluate --model "${model_dir}" --dataset humaneval --backend vllm --greedy --root "${out_dir}"
   evalplus.evaluate --model "${model_dir}" --dataset mbpp --backend vllm --greedy --root "${out_dir}"
   python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/gsm8k"
+    --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/gsm8k"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template --output_path "${out_dir}/mmlu"
+    --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/mmlu"
   touch "${out_dir}/.done"
 }
 

@@ -413,7 +413,7 @@ def check_cli(report: Report) -> None:
         optional_missing = [f for f in extra if f not in text]
         if optional_missing:
             report.add(f"cli:{exe}", WARN, f"ok, but absent: {optional_missing}",
-                       "the pipeline now evaluates every arm (Exp 0 included) with --apply_chat_template only")
+                       "run_a800_pipeline.sh will probe --fewshot_as_multiturn and fall back to --apply_chat_template only")
         else:
             report.add(f"cli:{exe}", PASS, "all flags present")
 
