@@ -24,6 +24,7 @@ FEWSHOT_MULTITURN="${FEWSHOT_MULTITURN:-auto}"  # auto | 1 | 0
 MIN_FREE_GB="${MIN_FREE_GB:-120}"
 MIN_FREE_GB_SMOKE="${MIN_FREE_GB_SMOKE:-15}"
 EVALPLUS_TIMEOUT="${EVALPLUS_TIMEOUT:-1800}"  # seconds per evalplus run; a hang must not kill the queue
+EVAL_TIMEOUT="${EVAL_TIMEOUT:-2700}"  # seconds per LCB / lm_eval run, same reasoning
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
 MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
@@ -183,7 +184,9 @@ eval_model_full() {
 
   run_evalplus "${model_dir}" humaneval "${out_dir}"
   run_evalplus "${model_dir}" mbpp "${out_dir}"
-  python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"
+  if ! timeout "${EVAL_TIMEOUT}" python scripts/run_eval_lcb.py --model-path "${model_dir}" --output-jsonl "${out_dir}/lcb_holdout.jsonl"; then
+    echo "[WARN] lcb failed or timed out for ${model_dir}; continuing without it" >&2
+  fi
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/gsm8k"
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
