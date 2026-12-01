@@ -189,8 +189,13 @@ eval_model_full() {
   fi
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
     --tasks gsm8k --limit "${GSM8K_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/gsm8k"
+  # MMLU is scored by loglikelihood over the answer letter. Wrapping that document in ChatML
+  # collapses the letter scores for the base anchor to chance (0.2556 vs 0.7544 measured), which
+  # would make every SFT arm look +25pp smarter on "anti-forgetting". This task therefore keeps
+  # the canonical plain 5-shot protocol for all arms. GSM8K stays chat-formatted: it is a
+  # generation task and the anchor already scores 0.835 there, so no format penalty is masked.
   lm_eval --model vllm --model_args "pretrained=${model_dir},dtype=bfloat16,gpu_memory_utilization=0.8" \
-    --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --apply_chat_template "${lm_eval_extra[@]+"${lm_eval_extra[@]}"}" --output_path "${out_dir}/mmlu"
+    --tasks mmlu --limit "${MMLU_LIMIT}" --seed 42 --output_path "${out_dir}/mmlu"
   touch "${out_dir}/.done"
   # ~8 GiB per merged bf16 arm. Drop it once eval is done so 10 arms never need 80 GiB at once.
   # Only *_merged dirs are eligible (LoRA adapters and the exp0 anchor symlinks must survive), and
