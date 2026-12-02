@@ -13,15 +13,18 @@ learning_rate: 5.0e-6
 # of prompts. Geometry below = 4 prompts x 8 generations = 32 completions per step, and the
 # effective batch (8 x 4) equals the generation batch so accumulation never straddles two batches.
 max_steps: 120
-per_device_train_batch_size: 2
-gradient_accumulation_steps: 16
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 4
 generation_batch_size: 32
 num_generations: 8
 max_prompt_length: 1536
 max_completion_length: 2048
 beta: 0.04
 use_vllm: true
-vllm_gpu_memory_utilization: 0.35
+vllm_gpu_memory_utilization: 0.30
+# Colocated vLLM plus 32 x 2048-token completions does not fit 80 GiB without this,
+# and per_device_train_batch_size cannot drop below num_generations (one group per batch).
+gradient_checkpointing: true
 
 pass_reward: 1.0
 format_reward: 0.1

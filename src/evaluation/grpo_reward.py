@@ -183,6 +183,10 @@ def build_compatible_grpo_kwargs(cfg: dict[str, Any], supported_params: set[str]
         completion_key: max_completion_length,
         "beta": float(cfg.get("beta", 0.04)),
         "bf16": True,
+        # GRPO cannot shrink per_device_train_batch_size below num_generations (a prompt's whole
+        # group must share one micro-batch to compute its advantage), so activations have to be
+        # checkpointed for colocated vLLM plus a 2048-token completion batch to fit 80 GiB.
+        "gradient_checkpointing": bool(cfg.get("gradient_checkpointing", True)),
         "logging_steps": int(cfg.get("logging_steps", 5)),
         "save_steps": int(cfg.get("save_steps", 50)),
         "save_total_limit": int(cfg.get("save_total_limit", 2)),
