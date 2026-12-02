@@ -7,6 +7,7 @@ import pytest
 
 from src.training.trl_utils import (
     QWEN_NO_THINK_CHAT_TEMPLATE,
+    ChatMLPaddingCollator,
     TRLCompatError,
     assert_sft_bypass_active,
     build_compatible_dpo_kwargs,
@@ -57,8 +58,32 @@ def test_pack_chatml_sft_rows_preserves_prompt_mask_and_im_end_supervision() -> 
     for seq in packed:
         assert len(seq["input_ids"]) <= 120
         assert len(seq["input_ids"]) == len(seq["labels"]) == len(seq["attention_mask"])
+        assert sum(seq["doc_lengths"]) == len(seq["input_ids"])
         assert -100 in seq["labels"]
         assert 151645 in seq["labels"]
+
+
+def test_padding_collator_builds_block_diagonal_mask_and_reset_positions() -> None:
+    torch = pytest.importorskip("torch")
+    collator = ChatMLPaddingCollator(pad_token_id=0, mask_dtype=torch.float32)
+    batch = collator(
+        [
+            {"input_ids": [1, 2, 3, 4, 5], "labels": [-100, 2, 3, -100, 5], "doc_lengths": [3, 2]},
+            {"input_ids": [6, 7, 8], "labels": [-100, 7, 8], "doc_lengths": [3]},
+        ]
+    )
+    assert batch["position_ids"].tolist() == [[0, 1, 2, 0, 1], [0, 1, 2, 0, 0]]
+    mask = batch["attention_mask"]
+    assert mask.shape == (2, 1, 5, 5)
+    # Row 0: doc 1 (3..4) must NOT attend to doc 0 (0..2)
+    assert float(mask[0, 0, 3, 0]) < -1e10
+    assert float(mask[0, 0, 4, 2]) < -1e10
+    assert float(mask[0, 0, 4, 3]) == 0.0
+    # Upper triangle within doc 0 is masked
+    assert float(mask[0, 0, 0, 1]) < -1e10
+    # Row 1: padding columns (3..4) masked from real tokens
+    assert float(mask[1, 0, 2, 3]) < -1e10
+    assert float(mask[1, 0, 2, 1]) == 0.0
 
 
 def test_convert_sharegpt_dpo_rows() -> None:

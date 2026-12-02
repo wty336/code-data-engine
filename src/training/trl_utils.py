@@ -46,6 +46,7 @@ def pack_chatml_sft_rows(
     packed: list[dict[str, list[int]]] = []
     buf_ids: list[int] = []
     buf_labels: list[int] = []
+    buf_doc_lengths: list[int] = []
     truncated_rows = 0
     skipped_rows = 0
 
@@ -67,13 +68,16 @@ def pack_chatml_sft_rows(
                     "input_ids": buf_ids,
                     "labels": buf_labels,
                     "attention_mask": [1] * len(buf_ids),
+                    "doc_lengths": buf_doc_lengths,
                 }
             )
             buf_ids = []
             buf_labels = []
+            buf_doc_lengths = []
 
         buf_ids.extend(ids)
         buf_labels.extend(lbs)
+        buf_doc_lengths.append(len(ids))
 
     if buf_ids:
         packed.append(
@@ -81,6 +85,7 @@ def pack_chatml_sft_rows(
                 "input_ids": buf_ids,
                 "labels": buf_labels,
                 "attention_mask": [1] * len(buf_ids),
+                "doc_lengths": buf_doc_lengths,
             }
         )
 
@@ -95,9 +100,16 @@ def pack_chatml_sft_rows(
 
 @dataclass
 class ChatMLPaddingCollator:
-    """Pad variable-length pre-tokenized SFT sequences with pad_token_id and label=-100."""
+    """Pad variable-length pre-tokenized SFT sequences with pad_token_id and label=-100.
+
+    When packed sequences include ``doc_lengths`` (and ``isolate_packed_attention`` is True), emits
+    a 4D block-diagonal causal ``attention_mask`` and per-document ``position_ids`` so packed
+    conversations under SDPA never attend across conversation boundaries or share stale RoPE offsets.
+    """
 
     pad_token_id: int
+    isolate_packed_attention: bool = True
+    mask_dtype: Any = None
 
     def __call__(self, features: list[dict[str, Any]]) -> dict[str, Any]:
         import torch
@@ -105,21 +117,60 @@ class ChatMLPaddingCollator:
         max_len = max(len(f["input_ids"]) for f in features)
         batch_ids: list[list[int]] = []
         batch_labels: list[list[int]] = []
-        batch_mask: list[list[int]] = []
+        use_doc_isolation = self.isolate_packed_attention and all(
+            f.get("doc_lengths") for f in features
+        )
 
-        for f in features:
-            pad_len = max_len - len(f["input_ids"])
-            ids = list(f["input_ids"]) + [self.pad_token_id] * pad_len
-            lbs = list(f["labels"]) + [-100] * pad_len
-            attn = list(f.get("attention_mask") or [1] * len(f["input_ids"])) + [0] * pad_len
-            batch_ids.append(ids)
-            batch_labels.append(lbs)
-            batch_mask.append(attn)
+        if not use_doc_isolation:
+            batch_mask: list[list[int]] = []
+            for f in features:
+                pad_len = max_len - len(f["input_ids"])
+                ids = list(f["input_ids"]) + [self.pad_token_id] * pad_len
+                lbs = list(f["labels"]) + [-100] * pad_len
+                attn = list(f.get("attention_mask") or [1] * len(f["input_ids"])) + [0] * pad_len
+                batch_ids.append(ids)
+                batch_labels.append(lbs)
+                batch_mask.append(attn)
+
+            return {
+                "input_ids": torch.tensor(batch_ids, dtype=torch.long),
+                "labels": torch.tensor(batch_labels, dtype=torch.long),
+                "attention_mask": torch.tensor(batch_mask, dtype=torch.long),
+            }
+
+        dtype = self.mask_dtype if self.mask_dtype is not None else torch.bfloat16
+        min_val = torch.finfo(dtype).min
+        mask4d = torch.full((len(features), 1, max_len, max_len), min_val, dtype=dtype)
+        batch_pos: list[list[int]] = []
+
+        for row_idx, f in enumerate(features):
+            seq_len = len(f["input_ids"])
+            pad_len = max_len - seq_len
+            doc_lengths = [int(x) for x in f["doc_lengths"]]
+            if sum(doc_lengths) != seq_len:
+                raise ValueError(
+                    f"doc_lengths sum {sum(doc_lengths)} != sequence length {seq_len}"
+                )
+            batch_ids.append(list(f["input_ids"]) + [self.pad_token_id] * pad_len)
+            batch_labels.append(list(f["labels"]) + [-100] * pad_len)
+
+            pos: list[int] = []
+            offset = 0
+            for dl in doc_lengths:
+                pos.extend(range(dl))
+                tril = torch.tril(torch.ones((dl, dl), dtype=torch.bool))
+                mask4d[row_idx, 0, offset : offset + dl, offset : offset + dl] = torch.where(
+                    tril, torch.tensor(0.0, dtype=dtype), min_val
+                )
+                offset += dl
+            pos.extend([0] * pad_len)
+            batch_pos.append(pos)
 
         return {
             "input_ids": torch.tensor(batch_ids, dtype=torch.long),
             "labels": torch.tensor(batch_labels, dtype=torch.long),
-            "attention_mask": torch.tensor(batch_mask, dtype=torch.long),
+            "attention_mask": mask4d,
+            "position_ids": torch.tensor(batch_pos, dtype=torch.long),
         }
 
 

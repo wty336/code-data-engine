@@ -28,7 +28,7 @@ EVAL_TIMEOUT="${EVAL_TIMEOUT:-2700}"  # seconds per LCB / lm_eval run, same reas
 
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen3-4B-Base}"
 MERGED_BASE="checkpoints/exp2b_mix_2k_s42_merged"
-BASE_NOTHINK="checkpoints/exp0_base_nothink"
+BASE_NOTHINK="checkpoints/exp0_base_chatml_init"
 
 cfg_value() {
   python - "$1" <<'PYCFG'
@@ -217,13 +217,14 @@ if [ "${SMOKE}" = "1" ]; then
   step_banner "SMOKE [0/4] pre-flight"
   MIN_FREE_GB="${MIN_FREE_GB_SMOKE}" run_preflight
 
-  step_banner "SMOKE [1/4] SFT arm Exp 2b, 2 optimizer steps"
+  step_banner "SMOKE [1/4] Export ChatML-init base + SFT arm Exp 2b, 2 optimizer steps"
+  python scripts/export_base_nothink.py --base-model "${BASE_MODEL}" --output-dir "${BASE_NOTHINK}" --init-chatml-embeddings
   python scripts/run_sft.py --config train_configs/a800_sft_exp2b_mix2k.yaml \
     --seed 42 --output-dir checkpoints/smoke_exp2b --max-steps 2
   test -f checkpoints/smoke_exp2b/.done || { echo "SMOKE FAILED: SFT produced no .done marker" >&2; exit 1; }
 
   step_banner "SMOKE [2/4] merge LoRA into bf16"
-  python scripts/merge_lora.py --base-model "${BASE_MODEL}" \
+  python scripts/merge_lora.py --base-model "${BASE_NOTHINK}" \
     --adapter-dir checkpoints/smoke_exp2b \
     --output-dir checkpoints/smoke_exp2b_merged
   test -f checkpoints/smoke_exp2b_merged/.done || { echo "SMOKE FAILED: merge produced no .done marker" >&2; exit 1; }
@@ -257,13 +258,13 @@ if [ "${STAGE}" = "format" ]; then
 fi
 
 if should_run sft; then
-  step_banner "[2/6] Exp 0 base reference anchor (no-think ChatML, same protocol as the arms)"
-  python scripts/export_base_nothink.py --base-model "${BASE_MODEL}" --output-dir "${BASE_NOTHINK}"
+  step_banner "[2/6] Exp 0 base reference anchor (no-think ChatML + orthogonal special token init)"
+  python scripts/export_base_nothink.py --base-model "${BASE_MODEL}" --output-dir "${BASE_NOTHINK}" --init-chatml-embeddings
   eval_model_full "exp0_base" "${BASE_NOTHINK}"
 
   step_banner "[3/6] SFT arms (Exp 1 + two-seed Exp 1' / Exp 2a / Exp 2b)"
   run_sft train_configs/a800_sft_exp1_dirty8k.yaml "" "checkpoints/exp1_dirty_8k_s42"
-  merge_lora "${BASE_MODEL}" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged" "exp1_dirty_8k_s42"
+  merge_lora "${BASE_NOTHINK}" "checkpoints/exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged" "exp1_dirty_8k_s42"
   eval_model_full "exp1_dirty_8k_s42" "checkpoints/exp1_dirty_8k_s42_merged"
 
   for seed in 42 123; do
@@ -274,7 +275,7 @@ if should_run sft; then
       ckpt="checkpoints/${arm_id}_s${seed}"
       merged="${ckpt}_merged"
       run_sft "${cfg}" "${seed}" "${ckpt}"
-      merge_lora "${BASE_MODEL}" "${ckpt}" "${merged}" "${arm_id}_s${seed}"
+      merge_lora "${BASE_NOTHINK}" "${ckpt}" "${merged}" "${arm_id}_s${seed}"
       eval_model_full "${arm_id}_s${seed}" "${merged}"
     done
   done

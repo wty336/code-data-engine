@@ -21,7 +21,7 @@ from src.training.trl_utils import (
     resolve_sft_skip_prepare,
 )
 
-EXPECTED_TRAIN_COLUMNS = ["input_ids", "labels", "attention_mask"]
+EXPECTED_TRAIN_COLUMNS = ["input_ids", "labels", "attention_mask", "doc_lengths"]
 
 
 def estimate_total_train_steps(packed_sequence_count: int, global_batch_size: int, num_train_epochs: float) -> int:
@@ -57,6 +57,12 @@ def main() -> None:
     from trl import SFTConfig, SFTTrainer
 
     model_name = str(cfg["model_name_or_path"])
+    if (model_name.startswith("checkpoints/") or model_name.startswith("./checkpoints/")) and not Path(model_name).exists():
+        raise SystemExit(
+            f"Initialized base checkpoint missing: {model_name}. "
+            "Export it first via: python scripts/export_base_nothink.py "
+            f"--output-dir {model_name} --init-chatml-embeddings"
+        )
     tokenizer = configure_chatml_tokenizer(AutoTokenizer.from_pretrained(model_name, trust_remote_code=False))
 
     max_seq_len = int(cfg.get("max_seq_len", cfg.get("cutoff_len", 3072)))
@@ -102,7 +108,10 @@ def main() -> None:
     sft_kwargs = build_compatible_sft_kwargs(cfg, supported_sft_params, trainer_params)
     sft_args = SFTConfig(**sft_kwargs)
 
-    collator = ChatMLPaddingCollator(pad_token_id=int(tokenizer.pad_token_id))
+    collator = ChatMLPaddingCollator(
+        pad_token_id=int(tokenizer.pad_token_id),
+        mask_dtype=torch.bfloat16 if bool(cfg.get("bf16", True)) else torch.float32,
+    )
     trainer_kwargs: dict[str, Any] = {
         "model": model,
         "args": sft_args,

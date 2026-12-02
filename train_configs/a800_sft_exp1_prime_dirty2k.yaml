@@ -1,4 +1,4 @@
-model_name_or_path: Qwen/Qwen3-4B-Base
+model_name_or_path: checkpoints/exp0_base_chatml_init
 dataset_path: data/formatted/exp1_prime_dirty_2k.jsonl
 output_dir: checkpoints/exp1_prime_dirty_2k_s42
 seed: 42

@@ -75,4 +75,4 @@ evaluation:
     sandbox_timeout_sec: 5.0
   lm_eval:
     gsm8k_limit: 200
-    mmlu_limit: 100
+    mmlu_limit: 20

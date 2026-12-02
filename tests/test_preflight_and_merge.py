@@ -227,4 +227,68 @@ def test_export_base_nothink_writes_generation_config_with_im_end_eos(
     assert gen_cfg["eos_token_id"] == [151645, 151643]
     assert gen_cfg["pad_token_id"] == 151643
     assert manifest["eos_token_ids"] == [151645, 151643]
+    assert manifest["init_chatml_embeddings"] is False
     assert (out / ".done").exists()
+
+
+def test_export_base_nothink_init_chatml_embeddings_is_orthogonal_and_rank1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file, save_file
+
+    from scripts import export_base_nothink as exp0
+    from tests.test_trl_training_utils import MockHFTokenizer
+
+    snap = tmp_path / "snapshot"
+    out = tmp_path / "exp0_base_chatml_init"
+    snap.mkdir()
+    (snap / "config.json").write_text('{"architectures": ["Qwen3ForCausalLM"], "tie_word_embeddings": true}', encoding="utf-8")
+    (snap / "generation_config.json").write_text('{"eos_token_id": 151643}', encoding="utf-8")
+
+    # Build a synthetic vocab matrix where 151644 and 151645 start out collapsed and tiny like Qwen3-4B-Base.
+    torch.manual_seed(7)
+    vocab_size, hidden_dim = 64, 64
+    w = torch.randn(vocab_size, hidden_dim, dtype=torch.bfloat16) * (1.2 / (hidden_dim**0.5))
+    endoftext_id, im_start_id, im_end_id = 60, 61, 62
+    w[endoftext_id] = w[endoftext_id] / w[endoftext_id].norm() * 1.22
+    collapsed = torch.ones(hidden_dim, dtype=torch.bfloat16) * (0.35 / (hidden_dim**0.5))
+    w[im_start_id] = collapsed
+    w[im_end_id] = collapsed
+    save_file({"model.embed_tokens.weight": w}, str(snap / "model.safetensors"), metadata={"format": "pt"})
+    snap_bytes_before = (snap / "model.safetensors").read_bytes()
+
+    class TinyVocabTok(MockHFTokenizer):
+        eos_token_id = im_end_id
+        pad_token_id = endoftext_id
+
+        def get_vocab(self) -> dict[str, int]:
+            return {
+                "<|endoftext|>": endoftext_id,
+                "<|im_start|>": im_start_id,
+                "<|im_end|>": im_end_id,
+            }
+
+        def convert_tokens_to_ids(self, tok: str) -> int:
+            return self.get_vocab().get(tok, -1)
+
+        def save_pretrained(self, save_dir: str) -> None:
+            Path(save_dir).joinpath("tokenizer_config.json").write_text(
+                json.dumps({"eos_token": self.eos_token, "pad_token": self.pad_token}),
+                encoding="utf-8",
+            )
+
+    monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", lambda *a, **kw: TinyVocabTok())
+    manifest = exp0.export_base_nothink(str(snap), out, init_chatml_embeddings=True, init_seed=42)
+
+    assert manifest["init_chatml_embeddings"] is True
+    stats = manifest["chatml_embedding_init"]
+    assert stats["im_end"]["higher_other_count"] == 0
+    assert stats["im_start"]["higher_other_count"] == 0
+    assert abs(stats["cos_im_start_im_end"]) < 0.05
+    assert (snap / "model.safetensors").read_bytes() == snap_bytes_before  # never mutate source snapshot
+
+    reloaded = load_file(str(out / "model.safetensors"))["model.embed_tokens.weight"].float()
+    assert reloaded[im_end_id].norm().item() == pytest.approx(w[endoftext_id].float().norm().item(), rel=0.02)
