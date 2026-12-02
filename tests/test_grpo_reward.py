@@ -186,3 +186,23 @@ def test_build_compatible_grpo_kwargs_uses_steps_per_generation_when_generation_
     }
     out = build_compatible_grpo_kwargs(cfg, params)
     assert out["steps_per_generation"] == 1  # 32 completions = 8x4 effective batch, i.e. one cycle
+
+
+def test_grpo_kwargs_request_colocated_vllm_so_no_server_is_needed() -> None:
+    """trl defaults vllm_mode to "server"; on one GPU that turns into a 240 s ConnectionError."""
+    supported = {
+        "output_dir", "learning_rate", "max_steps", "per_device_train_batch_size",
+        "gradient_accumulation_steps", "num_generations", "generation_batch_size", "use_vllm",
+        "vllm_mode", "vllm_gpu_memory_utilization", "beta", "max_completion_length",
+        "max_prompt_length", "logging_steps", "save_steps", "save_total_limit", "seed", "bf16",
+        "report_to",
+    }
+    kwargs = build_compatible_grpo_kwargs(
+        {"output_dir": "/tmp/g", "max_steps": 10, "num_generations": 8,
+         "per_device_train_batch_size": 8, "gradient_accumulation_steps": 4,
+         "generation_batch_size": 32, "use_vllm": True},
+        supported,
+    )
+    assert kwargs["use_vllm"] is True
+    assert kwargs["vllm_mode"] == "colocate"
+    assert kwargs["vllm_gpu_memory_utilization"] > 0

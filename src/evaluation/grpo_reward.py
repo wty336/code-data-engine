@@ -194,6 +194,12 @@ def build_compatible_grpo_kwargs(cfg: dict[str, Any], supported_params: set[str]
     if want_vllm:
         if "use_vllm" in supported_params:
             raw_kwargs["use_vllm"] = True
+            # trl 0.18 defaults vllm_mode to "server", which then waits 240 s for a `trl vllm-serve`
+            # instance at 0.0.0.0:8000 and dies with ConnectionError. This campaign has a single GPU,
+            # so the vLLM engine has to live in the trainer process; vllm_gpu_memory_utilization only
+            # has an effect in that mode anyway.
+            if "vllm_mode" in supported_params:
+                raw_kwargs["vllm_mode"] = str(cfg.get("vllm_mode", "colocate"))
             raw_kwargs["vllm_gpu_memory_utilization"] = float(cfg.get("vllm_gpu_memory_utilization", 0.35))
         elif not bool(cfg.get("allow_hf_generate", False)):
             raise TRLCompatError(
