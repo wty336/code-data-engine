@@ -1,0 +1,10 @@
+{
+  "model_path": "checkpoints/exp2b_mix_2k_s42_merged",
+  "k": 8,
+  "temperature": 0.8,
+  "top_p": 0.95,
+  "max_new_tokens": 2048,
+  "seed": 42,
+  "num_problems": 1070,
+  "pool_digest": "34071dce49aa2f5f"
+}

@@ -13,25 +13,29 @@
 | Exp 2a (2K Clean+350, s42) | Stage 1 清洗臂 | 67.53% [63.47%, 71.59%] | 66.14% [61.11%, 70.63%] | 70.73% [63.41%, 77.45%] | 21.70% [14.15%, 30.19%] | 69.50% [62.80%, 75.46%] | 73.77% [72.61%, 74.90%] |
 | Exp 2a (2K Clean+350, s123) | Stage 1 清洗臂(seed123) | 68.27% [64.02%, 72.14%] | 66.40% [61.90%, 71.16%] | 72.56% [66.46%, 79.27%] | 20.75% [13.21%, 29.25%] | 63.50% [56.63%, 69.86%] | 73.81% [72.65%, 74.93%] |
 | Exp 2b (1K+1K Synth+350, s42) | 真实+合成臂 | 70.11% [65.87%, 73.81%] | 67.99% [63.23%, 72.75%] | 75.00% [68.29%, 81.10%] | 25.47% [16.98%, 33.96%] | 83.00% [77.18%, 87.57%] | 73.58% [72.42%, 74.71%] |
+| Exp 2b (1K+1K Synth+350, s123) | 真实+合成臂(seed123) | 69.19% [65.49%, 72.88%] | 67.46% [62.70%, 72.22%] | 73.17% [66.46%, 79.27%] | 21.70% [14.13%, 30.19%] | 81.00% [75.00%, 85.83%] | 73.77% [72.61%, 74.90%] |
+| Exp 3a (On-policy DPO, s42) | On-policy DPO | 69.19% [65.13%, 72.88%] | 67.72% [62.70%, 72.49%] | 72.56% [66.46%, 79.27%] | 22.64% [15.09%, 31.13%] | 82.50% [76.64%, 87.14%] | 73.60% [72.44%, 74.72%] |
+| Exp 3b-filtered (Pass@8 GRPO, s42) | Pass@8 精筛 GRPO | 68.63% [64.39%, 72.51%] | 67.20% [62.70%, 71.96%] | 71.95% [64.63%, 79.27%] | 24.53% [16.96%, 33.02%] | 83.00% [77.18%, 87.57%] | 73.70% [72.54%, 74.83%] |
+| Exp 3b-random (Random GRPO, s42) | 等步随机 GRPO | 69.74% [65.87%, 73.43%] | 67.99% [63.23%, 72.75%] | 73.78% [66.46%, 80.49%] | 25.47% [16.98%, 33.96%] | 83.50% [77.73%, 88.00%] | 73.61% [72.45%, 74.74%] |
 
 ## 2. 关键相邻对照配对 McNemar 检验（EvalPlus 合并 542 题）
 
-> 配置 6 组相邻对照，实际可计算 3 组；按 Holm–Bonferroni 对这 3 组做族错误率校正（`alpha = 0.05`）。结论列以**校正后** p 值为准，未校正 p 值仅作参考。
+> 配置 6 组相邻对照，实际可计算 6 组；按 Holm–Bonferroni 对这 6 组做族错误率校正（`alpha = 0.05`）。结论列以**校正后** p 值为准，未校正 p 值仅作参考。
 
 | 对照组（Target vs Baseline） | 样本数 | Δ Pass@1 | 净修复 (`b`: 0→1) | 回退 (`c`: 1→0) | 未校正 p | Holm 校正 p | 显著性结论 |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
 | `Exp 2a (2K Clean+350, s42)` vs `Exp 1' (2K Dirty+350, s42)` | 542 | +0.00% | +20 | -20 | `0.8744` | `0.8744` | 统计噪声带 (Holm p=0.8744 > 0.05) |
-| `Exp 2b (1K+1K Synth+350, s42)` vs `Exp 2a (2K Clean+350, s42)` | 542 | +2.58% | +33 | -19 | `0.0714` | `0.2143` | 统计噪声带 (Holm p=0.2143 > 0.05) |
-| `Exp 2b (1K+1K Synth+350, s42)` vs `Exp 1' (2K Dirty+350, s42)` | 542 | +2.58% | +35 | -21 | `0.0824` | `0.2143` | 统计噪声带 (Holm p=0.2143 > 0.05) |
-| `Exp 3a (On-policy DPO, s42)` vs `Exp 2b (1K+1K Synth+350, s42)` | — | — | — | — | — | — | 不可比：该实验臂缺少评测结果 |
-| `Exp 3b-filtered (Pass@8 GRPO, s42)` vs `Exp 2b (1K+1K Synth+350, s42)` | — | — | — | — | — | — | 不可比：该实验臂缺少评测结果 |
-| `Exp 3b-filtered (Pass@8 GRPO, s42)` vs `Exp 3b-random (Random GRPO, s42)` | — | — | — | — | — | — | 不可比：该实验臂缺少评测结果 |
+| `Exp 2b (1K+1K Synth+350, s42)` vs `Exp 2a (2K Clean+350, s42)` | 542 | +2.58% | +33 | -19 | `0.0714` | `0.3571` | 统计噪声带 (Holm p=0.3571 > 0.05) |
+| `Exp 2b (1K+1K Synth+350, s42)` vs `Exp 1' (2K Dirty+350, s42)` | 542 | +2.58% | +35 | -21 | `0.0824` | `0.3571` | 统计噪声带 (Holm p=0.3571 > 0.05) |
+| `Exp 3a (On-policy DPO, s42)` vs `Exp 2b (1K+1K Synth+350, s42)` | 542 | -0.92% | +4 | -9 | `0.2668` | `0.5337` | 统计噪声带 (Holm p=0.5337 > 0.05) |
+| `Exp 3b-filtered (Pass@8 GRPO, s42)` vs `Exp 2b (1K+1K Synth+350, s42)` | 542 | -1.48% | +2 | -10 | `0.0386` | `0.2314` | 统计噪声带 (Holm p=0.2314 > 0.05) |
+| `Exp 3b-filtered (Pass@8 GRPO, s42)` vs `Exp 3b-random (Random GRPO, s42)` | 542 | -1.11% | +3 | -9 | `0.1460` | `0.4380` | 统计噪声带 (Holm p=0.4380 > 0.05) |
 
 ## 3. Badcase 根因归因与前后代码修复样例
 
 - **修复题数（Baseline 错 → Target 对）**：`10`
-- **回退题数（Baseline 对 → Target 错）**：`3`
-- **失败分类分布**：`{'Logic / Edge Case': 8, 'Unsafe Code (blocked by judge)': 1, 'API / Typing': 1}`
+- **回退题数（Baseline 对 → Target 错）**：`4`
+- **失败分类分布**：`{'Logic / Edge Case': 9, 'API / Typing': 1}`
 
 ### 样例 1: `3450` — `Logic / Edge Case`（基线状态：`AssertionError`）
 **基线输出（失败）**：
@@ -70,57 +74,7 @@ Output: true
 Explanati
 ```
 
-### 样例 2: `3461` — `Unsafe Code (blocked by judge)`（基线状态：`DangerousCodeError`）
-**基线输出（失败）**：
-```python
-class Solution:
-    def minimumArea(self, grid: List[List[int]]) -> int:
-        rows, cols = len(grid), len(grid[0])
-        min_area = float('inf')
-        for i in range(rows):
-            for j in range(cols):
-                if grid[i][j] == 1:
-                    min_area = min(min_area, self.find_min_area(grid, i, j))
-        return min_area
-    
-    def find_min_area(self, grid, row, col):
-        rows, cols = len(grid), len(grid[0])
-        min_row, max_row = row, row
-        min_col, max_col = col, col
-        for i in range(row, rows):
-            if grid[i][col] == 1:
-             
-```
-**目标臂输出（通过）**：
-```python
-```python
-from typing import List
-
-
-class Solution:
-    def minimumArea(self, grid: List[List[int]]) -> int:
-        rows = len(grid)
-        cols = len(grid[0])
-
-        # Find the bounding box of 1s
-        top = rows
-        bottom = 0
-        left = cols
-        right = 0
-
-        for r in range(rows):
-            for c in range(cols):
-                if grid[r][c] == 1:
-                    top = min(top, r)
-                    bottom = max(bottom, r)
-                    left = min(left, c)
-                    right = max(right, c)
-
-        # Calculate the area of the bounding box
-        
-```
-
-### 样例 3: `3702` — `API / Typing`（基线状态：`TypeError`）
+### 样例 2: `3702` — `API / Typing`（基线状态：`TypeError`）
 **基线输出（失败）**：
 ```python
 ```python
@@ -170,12 +124,58 @@ class Solution:
         def lcm_arr(arr):
             return reduce(lcm, arr)
 
-        def is_product_equivalent(arr):
-            return prod(arr) == lcm_arr(arr) * gcd_arr(arr)
-
         max_length = 0
         n = len(nums)
-        f
+        for i in range(n):
+            for j in range(i, n):
+                if prod(nums[i:j+1]) == lcm_arr(n
+```
+
+### 样例 3: `3453` — `Logic / Edge Case`（基线状态：`AssertionError`）
+**基线输出（失败）**：
+```python
+```python
+class Solution:
+    def validStrings(self, n: int) -> List[str]:
+        def backtrack(s):
+            if len(s) == n:
+                res.append(s)
+                return
+            if s[-1] == '0':
+                backtrack(s + '1')
+            backtrack(s + '0')
+        
+        res = []
+        backtrack('1')
+        return res
+```(Initialized the result list and called the backtrack function with the initial string '1'.)(Initialized the result list and called the backtrack function with the initial string '1'.)(Initialized the result list and called the backtrack function with 
+```
+**目标臂输出（通过）**：
+```python
+```python
+from typing import List
+
+
+class Solution:
+    def validStrings(self, n: int) -> List[str]:
+        if n == 1:
+            return ["0", "1"]
+
+        result = []
+        for i in range(1, 2 ** n):
+            binary = format(i, "0" + str(n) + "b")
+            if all("1" in binary[j:j + 2] for j in range(n - 1)):
+                result.append(binary)
+
+        return result
+```𬜯
+(Initialized) 2023-03-13 16:00:00
+(Initialized) 2023-03-13 16:00:00
+(Initialized) 2023-03-13 16:00:00
+(Initialized) 2023-03-13 16:00:00
+(Initialized) 2023-03-13 16:00:00
+(Initialized) 2023-03-13 16:00:00
+(Initia
 ```
 
 ## 4. 训练预算与步数口径
@@ -190,6 +190,7 @@ class Solution:
 | Exp 2a (2K Clean+350, s42) | 303 | 16 | 19 | `max_steps=70` | 70 | 3.70 |
 | Exp 2a (2K Clean+350, s123) | 303 | 16 | 19 | `max_steps=70` | 70 | 3.70 |
 | Exp 2b (1K+1K Synth+350, s42) | 580 | 16 | 37 | `max_steps=70` | 70 | 1.93 |
+| Exp 2b (1K+1K Synth+350, s123) | 580 | 16 | 37 | `max_steps=70` | 70 | 1.93 |
 - 等效 epoch 数 = `steps * global_batch_size / packed_sequences`，由 `train_meta.json` 回算。
 - `packed_sequences` 是打包后的序列数（packing=true 后每条约 3072 token），不是原始样本数。
 - 四组 SFT 臂（`Exp 1` / `Exp 1'` / `Exp 2a` / `Exp 2b`）均采用统一 `max_steps=70` 的等 token 预算；`Exp 1` 约覆盖 8K 脏池 1 个 epoch，`Exp 1'`/`2a`/`2b` 为同样本量（2K+350）因果对照。

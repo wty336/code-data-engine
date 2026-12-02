@@ -1,0 +1,54 @@
+{
+  "stage": "stage3_onpolicy_build",
+  "timestamp_utc": "2026-12-02T02:07:34.690968+00:00",
+  "git_commit": "89f7858",
+  "config": {
+    "num_samples_k": 8,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "max_new_tokens": 2048,
+    "sandbox_timeout_sec": 3.0,
+    "sandbox_max_workers": 8,
+    "dpo_min_pass": 1,
+    "dpo_max_pass": 7,
+    "dpo_max_length_diff_ratio": 0.25,
+    "grpo_min_pass": 1,
+    "grpo_max_pass": 6
+  },
+  "outputs": {
+    "dpo": {
+      "path": "data/formatted/exp3a_onpolicy_dpo.jsonl",
+      "sha256": "d3d5bad8fd97628404bf3d194c202657ba32c795d4ca4f8830f0a5662ba6984e"
+    },
+    "grpo_filtered": {
+      "path": "data/formatted/grpo_filtered_pool.jsonl",
+      "sha256": "a1a5d96ddcb1f34c25952bb0fcce2ae8571a01f3540e5a11cf4713fe8501d6c3"
+    },
+    "grpo_random": {
+      "path": "data/formatted/grpo_random_pool.jsonl",
+      "sha256": "1b3b07bf97aea87eb272f696d2d6b6bc3044e2a52c81e318c14922e5821839a0"
+    },
+    "audit": {
+      "path": "data/formatted/onpolicy_pass8_audit.jsonl",
+      "sha256": "1c00f71d25e8c60ca108dd00979cd980c8f6af39d1b5ab7e26871d536b4e3fd1"
+    }
+  },
+  "metrics": {
+    "total_rl_problems": 1070,
+    "pass_histogram": {
+      "0": 665,
+      "1": 156,
+      "2": 84,
+      "3": 58,
+      "4": 48,
+      "5": 29,
+      "6": 20,
+      "7": 10
+    },
+    "dpo_pairs_kept": 393,
+    "dpo_dropped_length_mismatch": 12,
+    "grpo_filtered_count": 395,
+    "grpo_random_count": 395,
+    "zero_gradient_eliminated": 665
+  }
+}
