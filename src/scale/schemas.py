@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any, ClassVar
 
@@ -82,6 +83,43 @@ def normalise_content(text: str) -> str:
     """
     unified = text.replace("\r\n", "\n").replace("\r", "\n")
     return "\n".join(line.rstrip() for line in unified.split("\n")).strip()
+
+
+#: 数据集在部分文件开头插入的仓库元数据标记（The Stack / starcoderdata 的已知产物）。
+#:
+#: 真实形态有三种，可能同行也可能分行::
+#:
+#:     <reponame>MTES-MCT/sparte\n<filename>src/a.py\n<gh_stars>0\n<真实代码>
+#:     <reponame>olgn/bids-validator<filename>bids-validator/x.js\n<真实代码>
+#:
+#: 2026-12-03 实测：**约 36% 的文档带这个头**（三语言比例一致）。它不是代码，而且会让
+#: tree-sitter 把整份文件包进一个 ERROR 节点（`error_byte_ratio = 1.0`）—— JavaScript
+#: 因此被 R4 误杀了一半（python 侥幸通过，因为 `<a>x<b>y` 在 Python 里是合法的链式比较）。
+_METADATA_PREFIX_PATTERN = re.compile(
+    r"^(?:[ \t]*<(?:reponame|filename|gh_stars)>[^<\n]*[ \t]*(?:\r?\n)?)+",
+    re.IGNORECASE,
+)
+
+#: 只在开头这么多字节内寻找元数据头，避免把正文里的 `<filename>` 当头部剥掉。
+_METADATA_SCAN_BYTES = 1024
+
+
+def strip_metadata_prefix(text: str, *, max_scan: int = _METADATA_SCAN_BYTES) -> tuple[str, int]:
+    """Strip a leading repo-metadata header; return ``(stripped_text, chars_removed)``.
+
+    只匹配**开头**的连续标记，且只在头 ``max_scan`` 个字符内匹配 —— 正文中出现
+    ``<filename>`` 之类不合法代码不会被误剥。
+    """
+    if not text:
+        return text, 0
+    head = text[:max_scan]
+    match = _METADATA_PREFIX_PATTERN.match(head)
+    if match is None:
+        return text, 0
+    remainder = text[match.end() :]
+    # 头部后面常跟一个空行，一并吃掉，否则残留的前导换行会影响 R2 的"有效行"统计
+    trimmed = remainder.lstrip("\r\n")
+    return trimmed, match.end() + (len(remainder) - len(trimmed))
 
 
 def hash_content(text: str) -> str:

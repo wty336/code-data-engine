@@ -32,7 +32,10 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
+import re
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -239,14 +242,38 @@ def get_spec(lang: str) -> LanguageSpec:
 _LOCAL = threading.local()
 
 
+#: 单语言 grammar wheel 的模块名。这些 wheel **自带 grammar 二进制**，不需要联网。
+#: 云端实测踩到过坑：`tree_sitter_language_pack` 在 Linux 上首次调用 `get_language`
+#: 会尝试从 GitHub 下载语法包，受限网络下会**无限期挂死**（Windows 的 wheel 恰好内置，
+#: 所以本机复现不出来）。因此优先用单语言 wheel，language pack 只作兜底。
+PER_LANGUAGE_MODULES: dict[str, str] = {
+    "python": "tree_sitter_python",
+    "javascript": "tree_sitter_javascript",
+    "cpp": "tree_sitter_cpp",
+}
+
+
+def _per_language_modules_present() -> bool:
+    """Return True when every per-language grammar module is importable."""
+    return all(
+        importlib.util.find_spec(name) is not None
+        for name in PER_LANGUAGE_MODULES.values()
+    )
+
+
 def tree_sitter_available() -> bool:
-    """Return True when both tree-sitter packages are importable.
+    """Return True when ``tree_sitter`` plus a usable grammar backend is importable.
 
     Lets callers skip grammar-dependent work (and tests skip) on a machine that has
     only the core dependencies installed, e.g. CI.
     """
     try:
         import tree_sitter  # noqa: F401 - 可用性探测就是懒加载本身
+    except ImportError:
+        return False
+    if _per_language_modules_present():
+        return True
+    try:
         import tree_sitter_language_pack  # noqa: F401
     except ImportError:
         return False
@@ -254,13 +281,29 @@ def tree_sitter_available() -> bool:
 
 
 def _load_language(lang: str) -> Any:
-    """Import the grammar for ``lang`` lazily and return a ``Language`` object."""
+    """Import the grammar for ``lang`` lazily and return a ``Language`` object.
+
+    Prefers the per-language wheel (offline, no download); falls back to the
+    language pack, which may need network on first use.
+    """
+    module_name = PER_LANGUAGE_MODULES.get(lang)
+    if module_name:
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            module = None
+        if module is not None:
+            from tree_sitter import Language
+
+            return Language(module.language())
+
     try:
         from tree_sitter_language_pack import get_language
     except ImportError as exc:  # pragma: no cover - 仅在缺依赖时触发
         raise RuntimeError(
-            "tree-sitter 未安装。Stage 1 的语法级清洗需要 `pip install -e \".[scale]\"`；"
-            "若只想跑离线单测，请用 `pytest -k 'not tree_sitter'` 或保持 importorskip。"
+            "tree-sitter 语法后端缺失。Stage 1 的语法级清洗需要 "
+            "`pip install -e \".[scale]\"`（含 tree-sitter-python/javascript/cpp）；"
+            "若只想跑离线单测，请保持 importorskip。"
         ) from exc
     return get_language(GRAMMAR_NAMES[lang])
 
@@ -367,57 +410,187 @@ def _ratio(numerator: int, denominator: int) -> float:
     return round(numerator / denominator, 6)
 
 
-def syntax_health(lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES) -> SyntaxHealth:
-    """Parse ``text`` and report its syntax health.
+#: 上游数据集在脱敏时插入的占位符（`bigcode/starcoderdata` 的 `content` 里就有）。
+#:
+#: 2026-12-03 实测：**python 14.3% / javascript 8.0% / cpp 21.9%** 的文档含有这类标记，
+#: 加权约 **14%**。它们替换的不只是字符串里的秘密，有时连**标识符**一起替换，例如::
+#:
+#:     password: <PASSWORD>.<PASSWORD>Sync("<PASSWORD>")   # 原文是 bcrypt.hashSync(...)
+#:
+#: 于是整份文件在 JS 里无法解析 —— 这不是代码本身损坏，而是上游脱敏的副产物。
+#: 解析前把占位符换成中性标识符，语法信号才能反映"代码是否真的坏了"。
+#:
+#: ⚠️ 只列**确认存在的占位符名**，不能用 `<[A-Z_]+>` 这种通配 —— 会误伤 C++ 模板参数
+#: （`<T>`、`<NAME>` 作为模板形参是合法代码）。
+PLACEHOLDER_NAMES: frozenset[str] = frozenset(
+    {
+        "KEY",
+        "PASSWORD",
+        "PASSWD",
+        "PWD",
+        "NAME",
+        "EMAIL",
+        "IP",
+        "IPV4",
+        "SECRET",
+        "TOKEN",
+        "URL",
+        "API_KEY",
+        "AUTH",
+        "BEARER",
+        "CREDENTIAL",
+        "CREDENTIALS",
+        "USERNAME",
+        "PRIVATE_KEY",
+        "AWS_KEY",
+        "GITHUB_TOKEN",
+        "JWT",
+        "PHONE",
+        "ADDRESS",
+    }
+)
+
+#: 归一化后的替代标识符（在 python / javascript / cpp 里都是合法标识符）。
+PLACEHOLDER_REPLACEMENT = "PLACEHOLDER"
+
+_PLACEHOLDER_RE = re.compile(
+    r"<(?:" + "|".join(sorted(PLACEHOLDER_NAMES)) + r")>",
+)
+
+
+def normalise_placeholders(text: str) -> tuple[str, int]:
+    """Replace upstream redaction placeholders with a neutral identifier.
+
+    Returns ``(normalised_text, replacement_count)``. Only used for **parsing**; the
+    stored content keeps the upstream placeholders (they are a privacy measure — writing
+    real credentials back would be wrong).
+    """
+    if not text or "<" not in text:
+        return text, 0
+    normalised, count = _PLACEHOLDER_RE.subn(PLACEHOLDER_REPLACEMENT, text)
+    return normalised, count
+
+
+def analyze_source(
+    lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES
+) -> tuple[SyntaxHealth, AstMetrics]:
+    """Parse ``text`` **once** and return both its health and its static features.
+
+    This is the entry point the cleaner should use. Calling :func:`syntax_health` and
+    :func:`extract_ast_metrics` separately would parse the same document twice (and walk
+    the tree twice), which at 50k documents costs minutes — a real slowdown observed on
+    the cloud run before this function existed.
 
     Never raises for bad *input*; raises only for an unsupported ``lang``.
     """
     get_spec(lang)
     payload = text.encode("utf-8", errors="replace")
     total_bytes = len(payload)
+    n_lines = text.count("\n") + 1 if text else 0
+
+    def _unparsed(reason: str) -> tuple[SyntaxHealth, AstMetrics]:
+        health = SyntaxHealth(parsed=False, total_bytes=total_bytes, parse_error=reason)
+        metrics = AstMetrics(parse_error=reason, n_lines=n_lines, n_bytes=total_bytes)
+        return health, metrics
+
     if total_bytes > max_bytes:
-        return SyntaxHealth(
-            parsed=False,
-            total_bytes=total_bytes,
-            parse_error=f"input_too_large: {total_bytes} > {max_bytes} bytes",
-        )
+        return _unparsed(f"input_too_large: {total_bytes} > {max_bytes} bytes")
     if not text.strip():
         # 空文档不解析：没有错误节点，但也没有任何可用结构。
-        return SyntaxHealth(parsed=False, total_bytes=total_bytes, parse_error="empty")
+        return _unparsed("empty")
 
+    # 占位符归一化只影响解析，不改动 metrics 里的字节数（total_bytes 仍按原文计）。
+    parse_payload, _placeholders = normalise_placeholders(text)
     try:
-        tree = get_parser(lang).parse(payload)
+        tree = get_parser(lang).parse(parse_payload.encode("utf-8", errors="replace"))
     except Exception as exc:  # noqa: BLE001 - 解析器任何异常都不允许外泄
-        return SyntaxHealth(
-            parsed=False,
-            total_bytes=total_bytes,
-            parse_error=f"{type(exc).__name__}: {exc}",
-        )
+        return _unparsed(f"{type(exc).__name__}: {exc}")
 
-    root = tree.root_node
+    spec = get_spec(lang)
     error_nodes = 0
     error_bytes = 0
     node_count = 0
     max_depth = 0
-    for node, depth in iter_nodes(root):
+    comment_bytes = 0
+    n_functions = 0
+    n_classes = 0
+    n_imports = 0
+    n_branches = 0
+    n_strings = 0
+    function_spans: list[int] = []
+    identifiers: list[str] = []
+
+    for node, depth in iter_nodes(tree.root_node):
         node_count += 1
         max_depth = max(max_depth, depth)
-        if node.type in _ERROR_NODE_TYPES:
+        node_type = node.type
+
+        # 错误统计与特征统计在同一次遍历里完成
+        if node_type in _ERROR_NODE_TYPES:
             error_nodes += 1
             error_bytes += node.end_byte - node.start_byte
         elif node.is_missing:
-            # MISSING 节点由解析器补插的零宽 token 构成：没有字节，但确实是语法错误。
+            # MISSING 节点是解析器补插的零宽 token：没有字节，但确实是语法错误。
             error_nodes += 1
-    return SyntaxHealth(
+
+        if node_type in spec.comments:
+            comment_bytes += node.end_byte - node.start_byte
+        elif node_type in spec.functions:
+            n_functions += 1
+            function_spans.append(node.end_point[0] - node.start_point[0] + 1)
+        elif node_type in spec.classes:
+            n_classes += 1
+        elif node_type in spec.imports:
+            n_imports += 1
+        elif node_type in spec.branches:
+            n_branches += 1
+        elif node_type in spec.strings:
+            n_strings += 1
+        elif node_type in spec.identifiers:
+            identifiers.append(node.text.decode("utf-8", errors="replace"))
+
+    clamped_error_bytes = min(error_bytes, total_bytes)
+    health = SyntaxHealth(
         parsed=True,
         error_node_count=error_nodes,
         node_count=node_count,
-        error_byte_count=min(error_bytes, total_bytes),
+        error_byte_count=clamped_error_bytes,
         total_bytes=total_bytes,
         depth=max_depth,
         error_node_ratio=_ratio(error_nodes, node_count),
-        error_byte_ratio=_ratio(min(error_bytes, total_bytes), total_bytes),
+        error_byte_ratio=_ratio(clamped_error_bytes, total_bytes),
     )
+    metrics = AstMetrics(
+        parse_error=None,
+        error_node_ratio=health.error_node_ratio,
+        error_byte_ratio=health.error_byte_ratio,
+        node_count=node_count,
+        depth=max_depth,
+        n_lines=n_lines,
+        n_bytes=total_bytes,
+        comment_ratio=_ratio(comment_bytes, total_bytes),
+        n_functions=n_functions,
+        n_classes=n_classes,
+        n_imports=n_imports,
+        n_branches=n_branches,
+        n_identifiers=len(identifiers),
+        n_unique_identifiers=len(set(identifiers)),
+        n_strings=n_strings,
+        max_function_lines=max(function_spans, default=0),
+        mean_function_lines=round(sum(function_spans) / len(function_spans), 2)
+        if function_spans
+        else 0.0,
+    )
+    return health, metrics
+
+
+def syntax_health(lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES) -> SyntaxHealth:
+    """Parse ``text`` and report its syntax health.
+
+    Convenience wrapper over :func:`analyze_source`; prefer that when the static
+    features are needed too, so the document is parsed only once.
+    """
+    return analyze_source(lang, text, max_bytes=max_bytes)[0]
 
 
 def is_syntax_acceptable(
@@ -519,67 +692,12 @@ def _line_span(node: Any) -> int:
 def extract_ast_metrics(
     lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES
 ) -> AstMetrics:
-    """Extract static features for ``text``; never raises for bad input."""
-    get_spec(lang)
-    payload = text.encode("utf-8", errors="replace")
-    n_bytes = len(payload)
-    n_lines = text.count("\n") + 1 if text else 0
-    health = syntax_health(lang, text, max_bytes=max_bytes)
-    if not health.parsed:
-        return AstMetrics(
-            parse_error=health.parse_error or "unparsed",
-            n_lines=n_lines,
-            n_bytes=n_bytes,
-            error_node_ratio=health.error_node_ratio,
-            error_byte_ratio=health.error_byte_ratio,
-        )
+    """Extract static features for ``text``; never raises for bad input.
 
-    spec = get_spec(lang)
-    tree = get_parser(lang).parse(payload)
-    comment_bytes = 0
-    n_functions = n_classes = n_imports = n_branches = n_strings = 0
-    function_spans: list[int] = []
-    identifiers: list[str] = []
-
-    for node, _depth in iter_nodes(tree.root_node):
-        node_type = node.type
-        if node_type in spec.comments:
-            comment_bytes += node.end_byte - node.start_byte
-        elif node_type in spec.functions:
-            n_functions += 1
-            function_spans.append(_line_span(node))
-        elif node_type in spec.classes:
-            n_classes += 1
-        elif node_type in spec.imports:
-            n_imports += 1
-        elif node_type in spec.branches:
-            n_branches += 1
-        elif node_type in spec.strings:
-            n_strings += 1
-        elif node_type in spec.identifiers:
-            identifiers.append(node.text.decode("utf-8", errors="replace"))
-
-    return AstMetrics(
-        parse_error=None,
-        error_node_ratio=health.error_node_ratio,
-        error_byte_ratio=health.error_byte_ratio,
-        node_count=health.node_count,
-        depth=health.depth,
-        n_lines=n_lines,
-        n_bytes=n_bytes,
-        comment_ratio=_ratio(comment_bytes, n_bytes),
-        n_functions=n_functions,
-        n_classes=n_classes,
-        n_imports=n_imports,
-        n_branches=n_branches,
-        n_identifiers=len(identifiers),
-        n_unique_identifiers=len(set(identifiers)),
-        n_strings=n_strings,
-        max_function_lines=max(function_spans, default=0),
-        mean_function_lines=round(sum(function_spans) / len(function_spans), 2)
-        if function_spans
-        else 0.0,
-    )
+    Convenience wrapper over :func:`analyze_source`; prefer that when the syntax
+    health is needed too, so the document is parsed only once.
+    """
+    return analyze_source(lang, text, max_bytes=max_bytes)[1]
 
 
 def metrics_json(lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES) -> str:
@@ -589,7 +707,7 @@ def metrics_json(lang: str, text: str, *, max_bytes: int = MAX_PARSE_BYTES) -> s
     single malformed document can never break a shard.
     """
     try:
-        return extract_ast_metrics(lang, text, max_bytes=max_bytes).to_json()
+        return analyze_source(lang, text, max_bytes=max_bytes)[1].to_json()
     except Exception as exc:  # noqa: BLE001 - 兜底：特征提取永不让分片失败
         return AstMetrics(
             parse_error=f"{type(exc).__name__}: {exc}",
@@ -677,6 +795,8 @@ __all__ = [
     "JAVASCRIPT_SPEC",
     "LANGUAGE_SPECS",
     "MAX_PARSE_BYTES",
+    "PLACEHOLDER_NAMES",
+    "PLACEHOLDER_REPLACEMENT",
     "PYTHON_SPEC",
     "SUPPORTED_LANGUAGES",
     "AstMetrics",
@@ -692,6 +812,7 @@ __all__ = [
     "iter_nodes",
     "metrics_json",
     "normalise_identifiers",
+    "normalise_placeholders",
     "syntax_health",
     "tree_sitter_available",
 ]

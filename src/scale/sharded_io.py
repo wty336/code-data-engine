@@ -198,7 +198,7 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` atomically (tmp + fsync + replace + dir fsync)."""
     tmp_path = path.with_name(path.name + ".tmp")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,7 +281,7 @@ def commit_shard(
         size_bytes=parquet_path.stat().st_size,
         sha256=sha256_file(parquet_path),
     )
-    _atomic_write_text(done_path, record.to_json() + "\n")
+    atomic_write_text(done_path, record.to_json() + "\n")
     return record
 
 
@@ -586,7 +586,7 @@ def write_stage_manifest(stage_dir: Path, manifest: StageManifest) -> Path:
     stage_dir = Path(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)
     path = stage_dir / STAGE_MANIFEST_NAME
-    _atomic_write_text(path, manifest.to_json() + "\n")
+    atomic_write_text(path, manifest.to_json() + "\n")
     return path
 
 

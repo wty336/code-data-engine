@@ -49,6 +49,12 @@ gpu = [
 scale = [
     "polars>=1.0",
     "tree-sitter>=0.22",
+    # 单语言 grammar wheel：自带二进制、无需联网，是首选后端。
+    "tree-sitter-python>=0.23",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-cpp>=0.23",
+    # 多语言打包版仅作兜底：Linux 上首次 get_language 会尝试下载语法包，
+    # 受限网络里会挂死（2026-12-03 云端实测）。
     "tree-sitter-language-pack>=0.4",
     "datatrove>=0.3.0",
     "pyspark>=3.5.0",

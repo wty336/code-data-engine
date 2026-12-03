@@ -12,8 +12,22 @@ from pathlib import Path
 
 import pytest
 
+
+def _backend_present() -> bool:
+    """True when至少一个 grammar 后端可用（单语言 wheel 优先）。"""
+    import importlib.util
+
+    per_language = ("tree_sitter_python", "tree_sitter_javascript", "tree_sitter_cpp")
+    if all(importlib.util.find_spec(name) for name in per_language):
+        return True
+    return importlib.util.find_spec("tree_sitter_language_pack") is not None
+
+
 pytest.importorskip("tree_sitter")
-pytest.importorskip("tree_sitter_language_pack")
+# 语法后端：优先单语言 wheel（离线），缺失时 language pack 兜底；
+# 两者都没有才跳过，避免整份模块因可选依赖缺席而静默不跑。
+if not _backend_present():
+    pytest.skip("no tree-sitter grammar backend installed", allow_module_level=True)
 
 from src.scale.tree_sitter_utils import (
     AST_METRIC_KEYS,
@@ -369,3 +383,50 @@ def test_kept_fixture_samples_survive_r4() -> None:
         assert is_syntax_acceptable(row["lang"], text) is True, (
             f"{row['sample_id']}: keep 样本被 R4 误杀"
         )
+
+
+# --------------------------------------------------------------------------- #
+# 上游脱敏占位符（2026-12-03：python 14.3% / js 8.0% / cpp 21.9% 的文档含占位符）
+# --------------------------------------------------------------------------- #
+def test_placeholders_are_normalised_for_parsing() -> None:
+    from src.scale.tree_sitter_utils import normalise_placeholders
+
+    source = 'password: <PASSWORD>.<PASSWORD>Sync("<PASSWORD>")\n'
+    normalised, count = normalise_placeholders(source)
+    assert count == 3
+    assert "<PASSWORD>" not in normalised
+    assert "PLACEHOLDER.PLACEHOLDERSync" in normalised
+
+
+def test_placeholder_normalisation_does_not_touch_cpp_templates() -> None:
+    from src.scale.tree_sitter_utils import normalise_placeholders
+
+    source = "template <typename T> struct F { T v; };\n"
+    normalised, count = normalise_placeholders(source)
+    assert count == 0
+    assert normalised == source
+
+
+def test_js_with_placeholder_identifiers_still_parses() -> None:
+    """占位符替换掉标识符会让 JS 整篇报错；归一化后应当解析通过。"""
+    pytest.importorskip("tree_sitter")
+    from src.scale.tree_sitter_utils import analyze_source
+
+    source = (
+        "exports.seed = function(knex) {\n"
+        "  return knex(\"user\").insert([\n"
+        '    { password: <PASSWORD>.<PASSWORD>Sync("<PASSWORD>"), name: "<NAME>" },\n'
+        "  ]);\n"
+        "};\n"
+    )
+    health, _ = analyze_source("javascript", source)
+    assert health.error_byte_ratio < 0.05, "归一化后不应再整篇报错"
+
+
+def test_placeholder_free_code_is_unaffected() -> None:
+    pytest.importorskip("tree_sitter")
+    from src.scale.tree_sitter_utils import analyze_source
+
+    source = "def total(values):\n    return sum(values)\n"
+    health, _ = analyze_source("python", source)
+    assert health.error_byte_ratio == 0.0

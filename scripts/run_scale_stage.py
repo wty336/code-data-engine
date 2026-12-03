@@ -36,7 +36,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:  # pragma: no cover - 取决于调用方式
     sys.path.insert(0, str(_REPO_ROOT))
 
+from src.scale.benchmark_v1_vs_v2 import V1_BASELINE_SEC  # noqa: F401  (报告参考值)
 from src.scale.code_cleaner import CleanerConfig
+from src.scale.datatrove_minhash import (
+    DEFAULT_HASHES_PER_BUCKET,
+    DEFAULT_NUM_BUCKETS,
+    dedup_minhash_datatrove,
+)
 from src.scale.ingest import (
     DEFAULT_LANG_SOURCES,
     HuggingFaceParquetSource,
@@ -47,12 +53,35 @@ from src.scale.ingest import (
     preflight_ingest,
     write_ingest_manifest,
 )
+from src.scale.minhash_external import (
+    DEFAULT_BANDS,
+    DEFAULT_NUM_PERM,
+    MinhashConfig,
+    dedup_minhash,
+)
 from src.scale.schemas import StageInput
+from src.scale.semdedup_faiss import (
+    DEFAULT_CLUSTERS,
+    DEFAULT_THRESHOLD,
+    load_embeddings,
+    semdedup,
+)
 from src.scale.sharded_io import (
+    SHARD_TARGET_BYTES,
+    SHARD_TARGET_ROWS,
     build_stage_manifest,
     count_shard_rows,
+    load_done_records,
     peak_rss_mb,
+    shard_set_digest,
     write_stage_manifest,
+)
+from src.scale.spark_dedup import (
+    DEFAULT_DRIVER_MEMORY,
+    DEFAULT_REPO_MAX_FILES,
+    DEFAULT_SHUFFLE_PARTITIONS,
+    SparkDedupConfig,
+    dedup_shards,
 )
 from src.scale.steps import (
     DATATROVE_AVAILABLE,
@@ -78,9 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--stage",
-        choices=["0", "1", "all"],
+        choices=["0", "1", "2", "all"],
         default="all",
-        help="执行哪个阶段",
+        help="执行哪个阶段（all = 0 + 1，不含 2）",
     )
     parser.add_argument(
         "--raw-root",
@@ -94,6 +123,66 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--hf-path", default="bigcode/starcoderdata", help="HF 数据集名")
     parser.add_argument("--stage0-dir", type=Path, default=Path("data/scale/stage0"))
+    # ---- Stage 2（去重）----
+    parser.add_argument(
+        "--dedup-dir",
+        type=Path,
+        default=Path("data/scale/dedup"),
+        help="Stage 2 输出根目录（L1/L2/L3 各一个子目录）",
+    )
+    parser.add_argument(
+        "--only",
+        default="l1,l2",
+        help="Stage 2 只跑这些步骤（逗号分隔：l1,l2,l3）；l3 需要 --l3-emb-dir",
+    )
+    parser.add_argument(
+        "--repo-max-files",
+        type=int,
+        default=DEFAULT_REPO_MAX_FILES,
+        help="L1 单仓库单语言文件数上限（已按实测分布校准）",
+    )
+    parser.add_argument(
+        "--shuffle-partitions",
+        type=int,
+        default=DEFAULT_SHUFFLE_PARTITIONS,
+        help="L1 Spark shuffle 分区数（低内存专项压测口径）",
+    )
+    parser.add_argument("--driver-memory", default=DEFAULT_DRIVER_MEMORY)
+    parser.add_argument(
+        "--minhash-perm", type=int, default=DEFAULT_NUM_PERM, help="L2 签名长度"
+    )
+    parser.add_argument("--minhash-bands", type=int, default=DEFAULT_BANDS, help="L2 band 数")
+    parser.add_argument(
+        "--minhash-num-buckets",
+        type=int,
+        default=DEFAULT_NUM_BUCKETS,
+        help="L2（datatrove）桶数；规范里的 b=14 即此值",
+    )
+    parser.add_argument(
+        "--minhash-hashes-per-bucket",
+        type=int,
+        default=DEFAULT_HASHES_PER_BUCKET,
+        help="L2（datatrove）每桶哈希数；总哈希 = buckets × hashes",
+    )
+    parser.add_argument(
+        "--l2-engine",
+        choices=["datatrove", "internal"],
+        default="datatrove",
+        help="L2 引擎：datatrove（外存并查集，生产路径）或 internal（自实现回退）",
+    )
+    parser.add_argument(
+        "--l2-workers",
+        type=int,
+        default=16,
+        help="L2 的并行 worker 数（datatrove executor 按分片分发）",
+    )
+    parser.add_argument(
+        "--l3-emb-dir",
+        type=Path,
+        help="L3 输入：emb_shard_*.parquet（doc_id/lang/embedding[/quality_score]）",
+    )
+    parser.add_argument("--semdedup-clusters", type=int, default=DEFAULT_CLUSTERS)
+    parser.add_argument("--semdedup-threshold", type=float, default=DEFAULT_THRESHOLD)
     parser.add_argument("--stage1-dir", type=Path, default=Path("data/scale/stage1"))
     parser.add_argument(
         "--langs",
@@ -138,6 +227,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--dedup",
         action="store_true",
         help="启用进程内精确去重（仅单进程有全局语义，生产请留给 Stage 2）",
+    )
+    parser.add_argument(
+        "--shard-rows",
+        type=int,
+        default=SHARD_TARGET_ROWS,
+        help="Stage 1 每个输出分片的最大行数（调小可让分片更早落盘，便于中断测试）",
+    )
+    parser.add_argument(
+        "--shard-bytes",
+        type=int,
+        default=SHARD_TARGET_BYTES,
+        help="Stage 1 每个输出分片的载荷上限（字节）；<=0 表示不按字节切分",
     )
     parser.add_argument("--sink-dir", type=Path, help="误杀审计样本输出目录")
     parser.add_argument("--stats-dir", type=Path, help="各 rank 计数输出目录")
@@ -306,13 +407,18 @@ def run_stage1(args: argparse.Namespace) -> dict[str, Any]:
     sink_dir = Path(args.sink_dir) if args.sink_dir else output_dir / "_audit"
     logging_dir = output_dir / "_logs"
 
+    input_fingerprint = shard_set_digest(load_done_records(stage0_dir, verify=False))
+
     pipeline = stage1_pipeline(
         stage0_dir,
         output_dir,
+        input_fingerprint=input_fingerprint,
         config=CleanerConfig(),
         stats_dir=stats_dir,
         sink_dir=sink_dir,
         enable_exact_dedup=args.dedup,
+        target_rows=args.shard_rows,
+        target_bytes=(args.shard_bytes or None),
         resume=not args.no_resume,
     )
     if args.stage1_limit_rows is not None:
@@ -363,6 +469,8 @@ def run_stage1(args: argparse.Namespace) -> dict[str, Any]:
             "resume": not args.no_resume,
             "exact_dedup": args.dedup,
             "stage1_limit_rows": args.stage1_limit_rows,
+            "shard_rows": args.shard_rows,
+            "shard_bytes": args.shard_bytes,
         },
         elapsed_sec=elapsed,
         inputs=[
@@ -381,13 +489,22 @@ def run_stage1(args: argparse.Namespace) -> dict[str, Any]:
     summary["manifest"] = str(manifest_path)
     summary["content_address"] = manifest.content_address()
 
+    problems: list[str] = []
     if not merged.get("conserved", False):
-        print(
-            "[error] 漏斗不守恒 / 缺少 rank："
+        problems.append(
+            "漏斗不守恒："
             f"rows_in={merged.get('rows_in')} kept={merged.get('rows_kept')} "
-            f"dropped={merged.get('rows_dropped')} ranks={merged.get('ranks_total')}/{args.tasks}",
-            file=sys.stderr,
+            f"dropped={merged.get('rows_dropped')} ranks={merged.get('ranks_total')}/{args.tasks}"
         )
+    if output_rows != merged.get("rows_kept"):
+        # 统计说保留了 N 条，但落盘只有 M 条 —— 说明有文档被静默丢弃
+        # （典型原因：续跑到一个输入已变更的 part 目录）。
+        problems.append(
+            f"输出行数({output_rows}) != 保留行数({merged.get('rows_kept')})，存在静默丢失"
+        )
+    if problems:
+        for problem in problems:
+            print(f"[error] {problem}", file=sys.stderr)
         print(summary_json(summary))
         raise SystemExit(3)
     return summary
@@ -396,6 +513,140 @@ def run_stage1(args: argparse.Namespace) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 输出
 # --------------------------------------------------------------------------- #
+def _parse_only(raw: str) -> list[str]:
+    """Parse ``--only`` into an ordered, validated step list."""
+    allowed = ("l1", "l2", "l3")
+    steps = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    unknown = [step for step in steps if step not in allowed]
+    if unknown:
+        raise SystemExit(f"--only 里有未知步骤 {unknown}，可选 {list(allowed)}")
+    return steps
+
+
+def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """Run the L1 → L2 (+L3) dedup chain and return a summary.
+
+    L1 是全局精确去重 + 仓库级截断（Spark）；L2 是**分语言**的外存 MinHash 四阶段，
+    因此按语言分别跑；L3 需要预先算好的 embedding，缺目录时明确报错而不是静默跳过。
+    """
+    steps = _parse_only(args.only)
+    dedup_dir = args.dedup_dir
+    l1_dir = dedup_dir / "l1"
+    l2_dir = dedup_dir / "l2"
+    started = time.perf_counter()
+    summary: dict[str, Any] = {
+        "stage": "stage2_dedup",
+        "steps": steps,
+        "config": {
+            "repo_max_files": args.repo_max_files,
+            "shuffle_partitions": args.shuffle_partitions,
+            "driver_memory": args.driver_memory,
+            "l2_engine": args.l2_engine,
+            "l2_workers": args.l2_workers,
+            "minhash_perm": args.minhash_perm,
+            "minhash_bands": args.minhash_bands,
+            "minhash_num_buckets": args.minhash_num_buckets,
+            "minhash_hashes_per_bucket": args.minhash_hashes_per_bucket,
+            "semdedup_clusters": args.semdedup_clusters,
+            "semdedup_threshold": args.semdedup_threshold,
+        },
+    }
+
+    if "l1" in steps:
+        print(f"[stage2] L1 精确去重 + 仓库截断 → {l1_dir}")
+        l1 = dedup_shards(
+            args.stage1_dir,
+            l1_dir,
+            config=SparkDedupConfig(
+                repo_max_files=args.repo_max_files,
+                shuffle_partitions=args.shuffle_partitions,
+                driver_memory=args.driver_memory,
+            ),
+        )
+        summary["l1"] = l1.summary()
+        print(_format_summary({"stage": "stage2_l1", **l1.summary()}))
+
+    l2_input = l1_dir if l1_dir.exists() else args.stage1_dir
+
+    if "l2" in steps:
+        summary["l2"] = {}
+        minhash_config = MinhashConfig(num_perm=args.minhash_perm, bands=args.minhash_bands)
+        for lang in langs:
+            out = l2_dir / lang
+            if args.l2_engine == "datatrove":
+                print(
+                    f"[stage2] L2 datatrove 四阶段 [{lang}] "
+                    f"buckets={args.minhash_num_buckets} "
+                    f"hashes/bucket={args.minhash_hashes_per_bucket} "
+                    f"workers={args.l2_workers} → {out}"
+                )
+                l2 = dedup_minhash_datatrove(
+                    l2_input,
+                    out,
+                    code_lang=lang,
+                    workers=args.l2_workers,
+                    num_buckets=args.minhash_num_buckets,
+                    hashes_per_bucket=args.minhash_hashes_per_bucket,
+                    target_rows=args.shard_rows,
+                    progress=lambda message: print(message, flush=True),
+                )
+            else:
+                print(
+                    f"[stage2] L2 自实现四阶段 [{lang}] "
+                    f"perm={minhash_config.num_perm} bands={minhash_config.bands} "
+                    f"(阈值≈{minhash_config.approximate_threshold:.2f}) → {out}"
+                )
+                l2 = dedup_minhash(
+                    l2_input,
+                    out,
+                    config=minhash_config,
+                    target_rows=args.shard_rows,
+                    lang=lang,
+                    progress=lambda message: print(message, flush=True),
+                )
+            summary["l2"][lang] = l2.summary()
+            print(_format_summary({"stage": f"stage2_l2_{lang}", **l2.summary()}))
+
+    if "l3" in steps:
+        if args.l3_emb_dir is None:
+            raise SystemExit("--only 含 l3 时必须提供 --l3-emb-dir")
+        print(f"[stage2] L3 SemDeDup ← {args.l3_emb_dir}")
+        doc_ids, vectors, quality = load_embeddings(args.l3_emb_dir)
+        if vectors.shape[0] == 0:
+            raise SystemExit(f"{args.l3_emb_dir} 下没有可用 embedding")
+        l3 = semdedup(
+            vectors,
+            doc_ids,
+            clusters=args.semdedup_clusters,
+            threshold=args.semdedup_threshold,
+            quality=quality or None,
+        )
+        summary["l3"] = l3.summary()
+        print(_format_summary({"stage": "stage2_l3", **l3.summary()}))
+
+    summary["elapsed_sec"] = round(time.perf_counter() - started, 3)
+    manifest = build_stage_manifest(
+        "stage2_dedup",
+        config=summary["config"],
+        elapsed_sec=summary["elapsed_sec"],
+        inputs=[
+            StageInput(
+                name="stage1",
+                path=str(args.stage1_dir),
+                rows=summary.get("l1", {}).get("rows_in"),
+            )
+        ],
+        rows_in=summary.get("l1", {}).get("rows_in"),
+        rows_out=summary.get("l1", {}).get("rows_out"),
+        extra={key: value for key, value in summary.items() if key.startswith("l")},
+    )
+    # 签名是 (stage_dir, manifest)：目录 + 清单对象，函数内部拼 stage_manifest.json。
+    manifest_path = write_stage_manifest(dedup_dir, manifest)
+    summary["manifest"] = str(manifest_path)
+    print(f"[stage2] manifest = {manifest_path}")
+    return summary
+
+
 def summary_json(summary: dict[str, Any]) -> str:
     """Serialise a summary dict for machine consumption."""
     return json.dumps(summary, ensure_ascii=False, indent=2, default=str)
@@ -448,6 +699,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["stage0"] = run_stage0(args, specs)
     if args.stage in {"1", "all"}:
         summary["stage1"] = run_stage1(args)
+    if args.stage == "2":
+        summary["stage2"] = run_stage2(args, langs)
     return 0
 
 

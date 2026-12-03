@@ -114,7 +114,10 @@ def _fixture_rows() -> list[dict]:
 def test_every_fixture_sample_matches_its_declared_decision() -> None:
     pytest.importorskip("tree_sitter")
     pytest.importorskip("tree_sitter_language_pack")
-    config = CleanerConfig(enable_exact_dedup=True)
+    # 夹具的 expected 是按**旧语义**（R4 淘汰超阈文档）编写的，因此这里显式开启
+    # `syntax_reject` —— 生产默认已改为只标记不淘汰（见 code_cleaner 的 config 注释），
+    # 该开关仍需被测试覆盖，否则这条能力会悄悄失效。
+    config = CleanerConfig(enable_exact_dedup=True, syntax_reject=True)
     gate = InMemoryDuplicateGate()
     mismatches: list[str] = []
 
@@ -164,7 +167,7 @@ def test_every_fixture_sample_matches_its_declared_decision() -> None:
 def test_fixture_funnel_conserves_rows() -> None:
     pytest.importorskip("tree_sitter")
     pytest.importorskip("tree_sitter_language_pack")
-    config = CleanerConfig(enable_exact_dedup=True)
+    config = CleanerConfig(enable_exact_dedup=True, syntax_reject=True)
     gate = InMemoryDuplicateGate()
     results = []
     for row in _fixture_rows():
@@ -619,6 +622,45 @@ def test_syntax_check_can_be_disabled() -> None:
     record = _make_record(garbled, lang="cpp")
     disabled = clean_document(record, config=CleanerConfig(enable_syntax_check=False))
     assert disabled.kept is True
-    enabled = clean_document(record, config=CleanerConfig())
+
+    # 默认配置：语法超阈**只标记不淘汰**（2026-12-03 审计：R4 误杀率 75%）。
+    default = clean_document(record, config=CleanerConfig())
+    assert default.kept is True
+    assert default.flags == ("tree_sitter_error_ratio",)
+
+    # 显式开启淘汰时，行为回到旧语义（保留该能力供需要时使用）。
+    enabled = clean_document(record, config=CleanerConfig(syntax_reject=True))
     assert enabled.decision == DECISION_DROP
     assert enabled.rules[0] == "tree_sitter_error_ratio"
+
+
+def test_default_config_records_syntax_without_dropping() -> None:
+    """R4 默认不淘汰：超阈文档保留，但被打上 flag（2026-12-03 审计后改）。"""
+    pytest.importorskip("tree_sitter")
+    from src.scale.code_cleaner import CleanerConfig, clean_document
+
+    # 必须超过 100 B，否则会先被 R3 的 size_too_small 拦下，测不到 R4。
+    garbled = (
+        "#include <vector>\n\n"
+        "// Weight table used by the sampler; truncated mid initialiser.\n"
+        "namespace demo {\n\n"
+        "static const int kWeights[] = {1, 2, 4, 8, 16, 32, 64, 128,\n"
+    )
+    record = _make_record(garbled, lang="cpp")
+    result = clean_document(record, config=CleanerConfig())
+    assert result.kept is True
+    assert result.flags == ("tree_sitter_error_ratio",)
+    assert result.record is not None
+    assert "error_byte_ratio" in result.record.ast_metrics_json
+
+
+def test_dup_5gram_threshold_is_calibrated_to_055() -> None:
+    """阈值按 40 条定向审计校准：0.35 误杀 42.5%，0.55 降至 0%。"""
+    from src.scale.code_cleaner import (
+        DEFAULT_CONFIG,
+        JAVASCRIPT_THRESHOLDS,
+        PYTHON_THRESHOLDS,
+    )
+
+    for thresholds in (JAVASCRIPT_THRESHOLDS, PYTHON_THRESHOLDS, DEFAULT_CONFIG.thresholds["cpp"]):
+        assert thresholds.max_dup_5gram_ratio == 0.55

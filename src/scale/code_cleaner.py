@@ -47,8 +47,7 @@ from typing import Any, Protocol
 from src.scale.schemas import CodeFileRecord, hash_content
 from src.scale.tree_sitter_utils import (
     AstMetrics,
-    metrics_json,
-    syntax_health,
+    analyze_source,
     tree_sitter_available,
 )
 
@@ -182,7 +181,10 @@ class LanguageThresholds:
     max_size_bytes: int = 500_000
     max_base64_frac: float = 0.30
     max_hex_dump_frac: float = 0.30
-    max_dup_5gram_ratio: float = 0.35
+    #: 5-gram 重复度上限。原值 0.35 在真实语料上误杀 42.5%（多为测试文件 / 骨架代码），
+    #: 2026-12-03 按 40 条定向审计把阈值校准到 0.55：误杀率降至 0%，
+    #: 仍能拦住最极端的模板膨胀（>0.55 的样本占 20%）。
+    max_dup_5gram_ratio: float = 0.55
     max_error_node_ratio: float = 0.05
     max_error_byte_ratio: float = 0.05
     #: 少于这么多「有效行」判为过短（仅 Python 使用）。
@@ -237,6 +239,14 @@ class CleanerConfig:
     license_missing_policy: str = LICENSE_MISSING_ALLOW
     #: 是否启用 tree-sitter 语法校验。缺依赖时自动降级为 False。
     enable_syntax_check: bool = True
+    #: R4 是否**淘汰**超阈文档。默认 **False（只记录不淘汰）**。
+    #:
+    #: 依据：2026-12-03 的 40 条定向审计里，R4 的误杀率是 **75%**（95% CI 60–86%），
+    #: 且阈值扫描显示"ratio 越高 → 误杀率越高"（0.05 → 74%，0.90 → 92%），
+    #: 说明该指标在真实语料上测的是"语法是否冷门"而非"代码是否损坏"。
+    #: 因此把它降级为**质量特征**（仍写进 `ast_metrics_json`，供 Stage 3B 分类器使用），
+    #: 不再据此丢弃文档。真正损坏的内容由 R2/R3 的字符健康度规则拦截。
+    syntax_reject: bool = False
     #: 是否启用精确去重。默认关闭，原因见模块文档第 2 条。
     enable_exact_dedup: bool = False
     #: 5-gram 重复度判定的 shingle 宽度。
@@ -478,78 +488,22 @@ def dup_ngram_ratio(text: str, n: int = 5) -> float:
     return 1.0 - (len(set(shingles)) / len(shingles))
 
 
-def effective_python_lines(text: str) -> int:
-    """Return the number of lines holding executable Python (not blanks/comments/docstrings).
-
-    Uses :mod:`ast` when the source parses; falls back to a line heuristic otherwise,
-    because this runs before R4 and must tolerate broken input.
-    """
-    lines = text.split("\n")
-    if not lines:
-        return 0
-    docstring_lines: set[int] = set()
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return sum(
-            1
-            for line in lines
-            if line.strip() and not line.strip().startswith("#")
-        )
-    for node in ast.walk(tree):
-        if not isinstance(
-            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
-            continue
-        body = getattr(node, "body", [])
-        if not body:
-            continue
-        first = body[0]
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            start = first.lineno - 1
-            end = (first.end_lineno or first.lineno) - 1
-            docstring_lines.update(range(start, end + 1))
-    count = 0
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
-        if index in docstring_lines:
-            continue
-        if line.strip().startswith("#"):
-            continue
-        count += 1
-    return count
+def _is_docstring_statement(stmt: ast.stmt) -> bool:
+    """Return True when ``stmt`` is a bare string literal (a docstring)."""
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
 
 
-def python_functions_are_stubs(text: str) -> bool:
-    """Return True when every function body is ``pass`` / ``...`` / ``NotImplementedError``.
-
-    Requires at least one function: a module with no functions is not a "stub module",
-    it is simply something else (and other rules will judge it).
-    """
-    try:
-        tree = ast.parse(text)
-    except SyntaxError:
-        return False
-    functions = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
+def _functions_are_all_stubs(functions: list[ast.AST]) -> bool:
+    """Return True when every given function body is pass / ... / NotImplementedError."""
     if not functions:
         return False
     for function in functions:
-        body = [stmt for stmt in function.body]
-        if (
-            body
-            and isinstance(body[0], ast.Expr)
-            and isinstance(body[0].value, ast.Constant)
-            and isinstance(body[0].value.value, str)
-        ):
+        body = list(getattr(function, "body", []))
+        if body and _is_docstring_statement(body[0]):
             body = body[1:]  # 跳过 docstring
         if len(body) != 1:
             return False
@@ -569,6 +523,59 @@ def python_functions_are_stubs(text: str) -> bool:
             return False
         return False
     return True
+
+
+def python_structure(text: str) -> tuple[int, bool]:
+    """Return ``(effective_lines, functions_are_all_stubs)`` from a **single** ``ast.parse``.
+
+    R2 需要同时知道"有多少有效行"和"是不是纯 stub 模块"，二者都要遍历 AST。
+    分开调用就会解析两遍 —— 在 5 万条文档上是可测的开销，因此合并到这里。
+    源码无法解析时退化为按行启发式，并认为"不是 stub"（交由 R4 处理语法问题）。
+    """
+    lines = text.split("\n")
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        effective = sum(
+            1 for line in lines if line.strip() and not line.strip().startswith("#")
+        )
+        return effective, False
+
+    docstring_lines: set[int] = set()
+    functions: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(
+            node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            body = getattr(node, "body", [])
+            if body and _is_docstring_statement(body[0]):
+                first = body[0]
+                start_line = first.lineno - 1
+                end_line = (first.end_lineno or first.lineno) - 1
+                docstring_lines.update(range(start_line, end_line + 1))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.append(node)
+
+    effective = 0
+    for index, line in enumerate(lines):
+        if not line.strip():
+            continue
+        if index in docstring_lines:
+            continue
+        if line.strip().startswith("#"):
+            continue
+        effective += 1
+    return effective, _functions_are_all_stubs(functions)
+
+
+def effective_python_lines(text: str) -> int:
+    """Return the number of lines holding executable Python (not blanks/comments/docstrings)."""
+    return python_structure(text)[0]
+
+
+def python_functions_are_stubs(text: str) -> bool:
+    """Return True when every function body is ``pass`` / ``...`` / ``NotImplementedError``."""
+    return python_structure(text)[1]
 
 
 def cpp_macro_only(text: str) -> bool:
@@ -698,6 +705,8 @@ class CleanResult:
     record: CodeFileRecord | None = None
     metrics: AstMetrics | None = None
     detail: str = ""
+    #: 命中的"只记录不淘汰"标记（如 `tree_sitter_error_ratio`），供漏斗表单独统计。
+    flags: tuple[str, ...] = ()
 
     @property
     def kept(self) -> bool:
@@ -785,9 +794,10 @@ def check_line_shape(
         )
 
     if lang == "python":
-        if python_functions_are_stubs(text):
+        # 有效行数与 stub 判定共用同一次 ast.parse（两个独立函数会各解析一遍）
+        effective, is_stub = python_structure(text)
+        if is_stub:
             return _drop(record, "py_stub_only")
-        effective = effective_python_lines(text)
         if effective == 0:
             return _drop(record, "py_no_effective_code")
         if effective < thresholds.min_effective_lines:
@@ -880,32 +890,38 @@ def check_blob_health(
 
 def check_syntax(
     record: CodeFileRecord, config: CleanerConfig
-) -> tuple[CleanResult | None, AstMetrics]:
-    """R4: reject documents whose tree-sitter error coverage exceeds the threshold.
+) -> tuple[CleanResult | None, AstMetrics, bool]:
+    """R4: measure syntax health and (optionally) reject over-threshold documents.
 
-    Returns the (possibly None) rejection and the extracted metrics, so the caller
-    gets the feature vector for free on documents that survive.
+    Returns ``(rejection, metrics, flagged)``. ``flagged`` says the document tripped the
+    syntax threshold — under the default config (``syntax_reject=False``) it is still
+    **kept**, and the flag is reported separately from the drop funnel.
     """
     thresholds = config.thresholds_for(record.lang)
     if not config.enable_syntax_check or not tree_sitter_available():
         # 降级：不淘汰，只给出空特征。报告需要能说明这一步被跳过了。
-        return None, AstMetrics(parse_error="syntax_check_disabled")
+        return None, AstMetrics(parse_error="syntax_check_disabled"), False
 
-    health = syntax_health(record.lang, record.content)
-    metrics = AstMetrics.from_json(metrics_json(record.lang, record.content))
+    # 解析一次同时得到语法健康度与静态特征；分成两个函数调用会让同一份文档
+    # 被 tree-sitter 解析两次，5 万条文档上就是分钟级的浪费。
+    health, metrics = analyze_source(record.lang, record.content)
     acceptable = health.is_acceptable(
         max_error_node_ratio=thresholds.max_error_node_ratio,
         max_error_byte_ratio=thresholds.max_error_byte_ratio,
     )
-    if not acceptable:
-        detail = (
-            f"node_ratio={health.error_node_ratio:.4f} "
-            f"byte_ratio={health.error_byte_ratio:.4f}"
-        )
-        if health.parse_error:
-            detail = f"parse_error={health.parse_error}"
-        return _drop(record, "tree_sitter_error_ratio", detail=detail), metrics
-    return None, metrics
+    if acceptable:
+        return None, metrics, False
+
+    detail = (
+        f"node_ratio={health.error_node_ratio:.4f} "
+        f"byte_ratio={health.error_byte_ratio:.4f}"
+    )
+    if health.parse_error:
+        detail = f"parse_error={health.parse_error}"
+    if config.syntax_reject:
+        return _drop(record, "tree_sitter_error_ratio", detail=detail), metrics, True
+    # 只记录不淘汰：语法健康度已经进了 metrics，这里只留一个可统计的标记。
+    return None, metrics, True
 
 
 def check_repetition(
@@ -966,7 +982,8 @@ def clean_document(
         if rejection is not None:
             return _reject(rejection)
 
-    rejection, metrics = check_syntax(record, config)
+    rejection, metrics, syntax_flagged = check_syntax(record, config)
+    flags: tuple[str, ...] = ("tree_sitter_error_ratio",) if syntax_flagged else ()
     if rejection is not None:
         return _reject(rejection)
 
@@ -987,6 +1004,7 @@ def clean_document(
                 update={"ast_metrics_json": metrics.to_json()}
             ),
             metrics=metrics,
+            flags=flags,
         )
 
     return CleanResult(
@@ -995,6 +1013,7 @@ def clean_document(
         decision=DECISION_KEEP,
         record=record.model_copy(update={"ast_metrics_json": metrics.to_json()}),
         metrics=metrics,
+        flags=flags,
     )
 
 

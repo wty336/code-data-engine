@@ -95,6 +95,7 @@ ROW_META_KEYS: tuple[str, ...] = (
 )
 
 PART_DIR_PREFIX = "part"
+PART_META_NAME = "part.meta.json"
 STATS_FILE_PREFIX = "stats"
 EXCLUSIONS_FILE_PREFIX = "exclusions"
 
@@ -353,6 +354,9 @@ class CodeCleanerStep(PipelineStep):
                     self.counts[f"lang_dropped:{record.lang}"] += 1
                     self.stat_update(f"drop_{reason}")
                     continue
+                for flag in result.flags:
+                    self.counts[f"flag:{flag}"] += 1
+                    self.stat_update(f"flag_{flag}")
                 if result.decision == DECISION_KEEP_REDACTED:
                     self.counts["redacted"] += 1
                     self.stat_update("redacted")
@@ -403,6 +407,7 @@ class ShardedParquetWriterStep(PipelineStep):
         target_rows: int = SHARD_TARGET_ROWS,
         target_bytes: int | None = SHARD_TARGET_BYTES,
         resume: bool = True,
+        input_fingerprint: str | None = None,
     ) -> None:
         if DATATROVE_AVAILABLE:
             super().__init__()
@@ -412,16 +417,58 @@ class ShardedParquetWriterStep(PipelineStep):
         self.target_rows = target_rows
         self.target_bytes = target_bytes
         self.resume = resume
+        # 输入指纹：续跑时用来判断"这个 part 目录还是不是同一次输入"。
+        self.input_fingerprint = input_fingerprint
+
+    def _input_matches(self, part_dir: Path) -> bool:
+        """Return True when this part dir was produced from the same input."""
+        if self.input_fingerprint is None:
+            return True  # 未提供指纹时无法校验，保持原有行为
+        meta_path = part_dir / PART_META_NAME
+        if not meta_path.is_file():
+            # 没有元数据却已有分片：无法证明同源，按不匹配处理（输出确定性，重写无害）
+            return not any(part_dir.glob("shard_*.parquet"))
+        try:
+            payload = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return payload.get("input") == self.input_fingerprint
+
+    def _wipe_part(self, part_dir: Path) -> None:
+        """Remove every artefact of a previous run in ``part_dir``."""
+        for pattern in ("shard_*.parquet", "shard_*.done", "*.tmp", PART_META_NAME):
+            for path in part_dir.glob(pattern):
+                path.unlink(missing_ok=True)
+
+    def _write_meta(self, part_dir: Path) -> None:
+        """Persist the input fingerprint and shard policy of this part dir."""
+        meta_path = part_dir / PART_META_NAME
+        payload = {
+            "input": self.input_fingerprint,
+            "target_rows": self.target_rows,
+            "target_bytes": self.target_bytes,
+        }
+        meta_path.write_text(
+            json.dumps(payload, sort_keys=True), encoding="utf-8"
+        )
 
     def run(self, data: Any, rank: int = 0, world_size: int = 1) -> Any:
         _require_datatrove()
         part_dir = Path(self.output_dir) / part_dir_name(rank)
         part_dir.mkdir(parents=True, exist_ok=True)
 
+        # 输入变了就不能沿用旧的 .done —— 分片边界由「行数 + 内容字节」共同决定，
+        # 换一份输入后同一个索引对应的行完全不同。若不校验，旧的已完成分片会被跳过，
+        # 新输入中本该落进该索引的文档会被静默丢弃（2026-12-03 云端实测踩到）。
+        if self.resume and not self._input_matches(part_dir):
+            self._wipe_part(part_dir)
+            self.stat_update("parts_invalidated")
+
         done: dict[int, Any] = {}
         if self.resume:
             clean_partial_shards(part_dir)
             done = load_done_records(part_dir)
+        self._write_meta(part_dir)
 
         buffer: list[dict[str, Any]] = []
         buffered_bytes = 0
@@ -468,6 +515,7 @@ def stage1_pipeline(
     target_rows: int = SHARD_TARGET_ROWS,
     target_bytes: int | None = SHARD_TARGET_BYTES,
     resume: bool = True,
+    input_fingerprint: str | None = None,
 ) -> list[Any]:
     """Build the three-step Stage 1 pipeline (ready for ``LocalPipelineExecutor``)."""
     _require_datatrove()
@@ -485,6 +533,7 @@ def stage1_pipeline(
             target_rows=target_rows,
             target_bytes=target_bytes,
             resume=resume,
+            input_fingerprint=input_fingerprint,
         ),
     ]
 
@@ -500,6 +549,7 @@ def merge_rank_stats(stats_dir: Path) -> dict[str, Any]:
     per_rule: Counter = Counter()
     per_lang_kept: Counter = Counter()
     per_lang_dropped: Counter = Counter()
+    per_flag: Counter = Counter()
     ranks: list[int] = []
     for path in files:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -512,6 +562,8 @@ def merge_rank_stats(stats_dir: Path) -> dict[str, Any]:
                 counts["docs_dropped"] += amount
             elif key.startswith("lang_kept:"):
                 per_lang_kept[key.split(":", 1)[1]] += amount
+            elif key.startswith("flag:"):
+                per_flag[key.split(":", 1)[1]] += amount
             elif key.startswith("lang_dropped:"):
                 per_lang_dropped[key.split(":", 1)[1]] += amount
             else:
@@ -538,6 +590,7 @@ def merge_rank_stats(stats_dir: Path) -> dict[str, Any]:
         "per_level": dict(per_level),
         "per_lang_kept": dict(per_lang_kept),
         "per_lang_dropped": dict(per_lang_dropped),
+        "per_flag": dict(per_flag),
         "conserved": rows_in == kept + dropped,
     }
 
@@ -550,13 +603,21 @@ def _rule_levels() -> dict[str, str]:
 
 
 def count_output_rows(output_dir: Path) -> int:
-    """Return the total row count across every part directory."""
+    """Return the row count across every **valid** (``.done``-backed) shard.
+
+    Only shards with a valid ``.done`` are counted: an orphan parquet left behind by a
+    killed run is not part of the output and must not inflate the number. Staying
+    consistent with ``load_done_records`` is what lets the driver cross-check
+    "output rows == kept rows".
+    """
+    from pyarrow import parquet as _pq
+
     total = 0
     for directory in part_dirs(output_dir):
-        for parquet_path in sorted(directory.glob("shard_*.parquet")):
-            from pyarrow import parquet as _pq
-
-            total += _pq.ParquetFile(parquet_path).metadata.num_rows
+        for record in load_done_records(directory).values():
+            parquet_path = shard_paths(directory, record.index)[0]
+            if parquet_path.is_file():
+                total += _pq.ParquetFile(parquet_path).metadata.num_rows
     return total
 
 
@@ -564,6 +625,7 @@ __all__ = [
     "DATATROVE_AVAILABLE",
     "EXCLUSIONS_FILE_PREFIX",
     "PART_DIR_PREFIX",
+    "PART_META_NAME",
     "ROW_META_KEYS",
     "STATS_FILE_PREFIX",
     "CodeCleanerStep",

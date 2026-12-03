@@ -48,6 +48,7 @@ from src.scale.schemas import (
     StageManifest,
     hash_content,
     make_doc_id,
+    strip_metadata_prefix,
 )
 from src.scale.sharded_io import (
     ShardRecord,
@@ -312,6 +313,8 @@ class IngestStats:
     coerced_type: int = 0
     missing_fields: Counter = field(default_factory=Counter)
     per_lang: Counter = field(default_factory=Counter)
+    #: 剥掉了 <reponame>/<filename>/<gh_stars> 元数据头的文档数（约 36%，非淘汰）。
+    stripped_metadata_prefix: int = 0
     attempt_failures: int = 0
 
     def merge(self, other: IngestStats) -> None:
@@ -323,6 +326,7 @@ class IngestStats:
         self.dropped_error += other.dropped_error
         self.decoded_bytes += other.decoded_bytes
         self.coerced_type += other.coerced_type
+        self.stripped_metadata_prefix += other.stripped_metadata_prefix
         self.attempt_failures += other.attempt_failures
         self.missing_fields.update(other.missing_fields)
         self.per_lang.update(other.per_lang)
@@ -337,6 +341,7 @@ class IngestStats:
             "dropped_error": self.dropped_error,
             "decoded_bytes": self.decoded_bytes,
             "coerced_type": self.coerced_type,
+            "stripped_metadata_prefix": self.stripped_metadata_prefix,
             "attempt_failures": self.attempt_failures,
             "missing_fields": dict(self.missing_fields),
             "per_lang": dict(self.per_lang),
@@ -416,6 +421,15 @@ def convert_row(
             return None
 
         text = _as_text(content, stats)
+        if not text.strip():
+            stats.dropped_empty += 1
+            return None
+
+        # 剥掉数据集自带的 <reponame>/<filename>/<gh_stars> 元数据头：它不是代码，
+        # 且会让 tree-sitter 整篇判错（实测 JS 因此被 R4 误杀一半）。
+        text, stripped_chars = strip_metadata_prefix(text)
+        if stripped_chars:
+            stats.stripped_metadata_prefix += 1
         if not text.strip():
             stats.dropped_empty += 1
             return None
