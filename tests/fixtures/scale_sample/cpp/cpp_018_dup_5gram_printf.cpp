@@ -1,0 +1,44 @@
+#include <cstdio>
+
+void Emit(int code) {
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+  std::printf("trace event code=%d\n", code);
+}

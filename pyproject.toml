@@ -43,6 +43,20 @@ gpu = [
     "peft>=0.14.0",
     "accelerate>=1.3.0",
 ]
+# V2 大规模预训练数据引擎（src/scale/）重型依赖，逐项对齐 v2-scale-design §2。
+# CI 只装 ".[dev]"；云端 cde-scale 环境装 ".[dev,scale]"。
+# 源码内这些框架必须懒加载 + pytest.importorskip，否则 CI 会因缺依赖报错。
+scale = [
+    "polars>=1.0",
+    "tree-sitter>=0.22",
+    "tree-sitter-language-pack>=0.4",
+    "datatrove>=0.3.0",
+    "pyspark>=3.5.0",
+    "ray[data]>=2.30.0",
+    "faiss-cpu>=1.8.0",
+    "modelscope>=1.15",
+    "psutil>=5.9",
+]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -53,3 +67,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+# tests/fixtures/ 下是**故意写坏**的语料数据（压缩单行、语法残缺、非 UTF-8、密钥泄露），
+# 它们不是源码，不适用任何代码规范。lint 它们只会把真正的告警淹没掉。
+exclude = ["tests/fixtures"]

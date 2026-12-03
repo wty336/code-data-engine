@@ -1,0 +1,30 @@
+#ifndef ACME_GEOMETRY_VEC2_HPP_
+#define ACME_GEOMETRY_VEC2_HPP_
+
+#include <cmath>
+
+namespace geometry {
+
+struct Vec2 {
+  double x = 0.0;
+  double y = 0.0;
+
+  Vec2 operator+(const Vec2& other) const { return {x + other.x, y + other.y}; }
+
+  Vec2 operator-(const Vec2& other) const { return {x - other.x, y - other.y}; }
+
+  Vec2 operator*(double scalar) const { return {x * scalar, y * scalar}; }
+
+  double Dot(const Vec2& other) const { return x * other.x + y * other.y; }
+
+  double Length() const { return std::sqrt(Dot(*this)); }
+};
+
+inline Vec2 Normalize(const Vec2& value) {
+  const double length = value.Length();
+  return length > 0.0 ? value * (1.0 / length) : Vec2{};
+}
+
+}  // namespace geometry
+
+#endif  // ACME_GEOMETRY_VEC2_HPP_

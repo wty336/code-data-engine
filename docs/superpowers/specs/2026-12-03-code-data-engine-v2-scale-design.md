@@ -231,7 +231,7 @@ scale = [
 * **Stage 4B（`seed_exporter.py` — 衔接 V1 后训练引擎）**：
   * 从 Stage 3D 产出的高分（如 Top 20%）去重去污 Python 分片中，用 Python `ast` 抽取独立、完整、带 docstring/类型注解、复杂度适中的函数与类（过滤过短/依赖外部私有模块的片段）；
   * 按 `cluster_id` 分层均衡采样导出 `20,000` 条高质量开源代码种子 `data/scale/exports/python_oss_seeds.parquet`；
-  * 字段严格对齐 [src/common/schemas.py](file:///e:/研究生/训练数据学习/code-data-engine/src/common/schemas.py#L8-L17) 的 `CodeSample`（`id`, `source="starcoderdata_scale_v2"`, `instruction`, `response`, `extracted_code`, `quality_score`, `meta` 含 `repo_name`/`repo_path`/`ast_complexity`/`cluster_id`/`decontam_max_sim`），并提供离线集成测试验证 V1 `src/curation/` 与 `src/synthesis/` 可直接加载校验。
+  * 字段严格对齐 [src/common/schemas.py](../../../src/common/schemas.py#L8-L17) 的 `CodeSample`（`id`, `source="starcoderdata_scale_v2"`, `instruction`, `response`, `extracted_code`, `quality_score`, `meta` 含 `repo_name`/`repo_path`/`ast_complexity`/`cluster_id`/`decontam_max_sim`），并提供离线集成测试验证 V1 `src/curation/` 与 `src/synthesis/` 可直接加载校验。
 
 ---
 
@@ -251,8 +251,8 @@ scale = [
 
 | Milestone | 核心交付内容 | 验证方式 |
 | :--- | :--- | :--- |
-| **M0（0.5 天）** | 给 V1 打 `git tag v1.0-posttrain-ablation`；更新 `pyproject.toml` `[scale]` 分组；构造 3 语言微型离线 Fixture（~90 条） | `pytest` CI 保持全绿 |
-| **M1（2 天）** | `schemas.py` + `sharded_io.py` + `ingest.py` + `tree_sitter_utils.py` + `code_cleaner.py` | 离线单测 + 云端 5 万条烟雾测试 + `kill -9` 断点续跑测试 |
+| **M0（0.5 天）** ✅ | 给 V1 打 `git tag v1.0-posttrain-ablation`；更新 `pyproject.toml` `[scale]` 分组；构造 3 语言微型离线 Fixture（90 条） | `pytest` CI 保持全绿 —— **已完成 2026-12-03**，详见 [M0 完成记录](../records/2026-12-03-m0-completion-record.md) |
+| **M1（2 天）** 🚧 | `schemas.py` + `sharded_io.py` + `ingest.py` + `tree_sitter_utils.py` + `code_cleaner.py` | 离线单测 + 云端 5 万条烟雾测试 + `kill -9` 断点续跑测试 —— **代码 6/6 模块完成**，全套 348 条测试通过（其中 V2 新增 218 条）；云端两项验收待执行，见 [M1 完成记录](../records/2026-12-03-m1-completion-record.md) |
 | **M2（2.5 天）** | `spark_dedup.py` + `minhash_external.py` + `semdedup_faiss.py` + `benchmark_v1_vs_v2.py` | V1 同源 `24,497` 条回归提速对比 + 云端低内存 Spill 与 OOM 临界点测试 |
 | **M3（2 天）** | `ray_embed_score.py` + `stream_decontam.py` | 微型流式单测 + 云端 GPU 10 万条背压试跑 + 2,400 条教师打分与 OOF 分类器验证 |
 | **M4（2 天）** | `mmap_packer.py` + `bench_mmap_loader.py` + `seed_exporter.py` + `report_writer.py` + `run_scale_pipeline.py` | 离线 `mmap` 往返校验 + `CodeSample` 跨阶段集成测试 |

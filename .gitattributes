@@ -1,3 +1,8 @@
 * text=auto eol=lf
 *.png binary
 *.parquet binary
+
+# Offline scale fixture (M0) records a content SHA-256 per sample and ships
+# deliberately non-UTF-8 bytes. Any EOL re-encoding would invalidate the hashes
+# and destroy the invalid-utf8 cases, so git must never touch these bytes.
+tests/fixtures/scale_sample/** -text
