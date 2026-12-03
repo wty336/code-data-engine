@@ -1,17 +1,44 @@
 # Code-Data-Engine V2（`src/scale/`）：百万级多语言代码预训练数据引擎与全链路衔接 — 架构设计规范
 
-> **日期**：2026-12-03（Rev 1.1 — 经 `/grill-me` 6 项核心架构决策锁定，并补充敏捷止损与务实增补交付铁律）  
+> **日期**：2026-12-03（Rev 1.2 — 经 `/grill-me` 6 项核心架构决策锁定；Rev 1.2 追加 §0 六项执行决策与实测数据修正）  
 > **定位**：在不训练大模型的前提下，补齐 **原始开源代码语料 → 预训练级大规模流式清洗、受限内存外存去重、CPU+GPU 异构质量推理与流式去污、仓库级 FIM/`mmap` 入训分片** 的工业级数据基建能力，并与已封板的 V1 后训练引擎（`v1.0-posttrain-ablation`）通过统一 Schema 与 AST 种子包无缝衔接。  
 > **运行环境与预算**：Linux 云服务器（开发与 CPU 阶段：`16 vCPU / 32GB RAM / 150~200GB NVMe SSD` + Ubuntu 22.04 + Java 17；Stage 3 异构推理按需切换单卡 `RTX 4090 / A10` 2~4 小时）；预计总成本 `¥30 ~ ¥60`（含 2,000~3,000 条多语言质量打分 API 约 `¥15 ~ ¥20`）。
 
 ---
+
+## 0. Rev 1.2 执行决策锁单（2026-12-03 定稿）
+
+以下六项为**已拍板决策**，实现与验收一律以本节为准；与后文冲突时以本节为最高优先级。
+
+| # | 决策 | 结论 | 对 spec 的影响 |
+| :--- | :--- | :--- | :--- |
+| **D1** | 机器规格 | `16 vCPU / 32GB RAM / 200GB NVMe`，**不使用大内存机** | "32GB 内零 OOM" 必须是真实上限，不靠 cgroup 造假；所有内存压测在此机执行 |
+| **D2** | 数据规模 | 取子集 **≈23GB**：`python` 24 片 + `javascript` 20 片 + `cpp` 16 片 | 推翻原文"220 万文件 / 44 分片 / 18–25GB"的估算（实测见 §0.1） |
+| **D3** | 下游信号 | 保留"零训练"约束，但**新增零训练成本的 perplexity / bits-per-byte 评测**（模型待定，接口先留） | 新增 Stage 3E 与验收项，见 §1.2 第 6 行 |
+| **D4** | 语言深度 | **Python 深做**（全量 6 级清洗 + AST 种子出口），**JS/C++ 浅做**（复用同一套算子、分语言阈值，不做 AST 出口） | 验收指标按语言分级，见 §1.2 第 7 行 |
+| **D5** | 教师信度 | 2,400 条教师打分中**抽 100 条双打分**，报告自一致性（Cohen's κ / Spearman） | 追加到 Stage 3B 与报告 `03_*` |
+| **D6** | 交付物 | 除 5 份报告外，**清洗后语料发布为 ModelScope 数据集**（非 HuggingFace） | 新增 `modelscope` 依赖与 Stage 4C 出口，见 §2 与 §5 M5 |
+
+### 0.1 数据源实测修正（2026-12-03 于原服务器核对 HF API）
+
+| 语言 | 实际分片数 | 实际体积 | 本方案取用 |
+| :--- | ---: | ---: | :--- |
+| `python` | **59** | **23.2 GB** | 24 片（≈9.4 GB） |
+| `javascript` | **65** | **24.9 GB** | 20 片（≈7.7 GB） |
+| `cpp` | **48** | **16.4 GB** | 16 片（≈5.5 GB） |
+| **合计** | **172** | **64.5 GB** | **60 片 ≈ 22.6 GB** |
+
+> **必须注意**：`bigcode/starcoderdata` 为 `gated: "auto"`，需在网页接受条款并提供 `HF_TOKEN`，否则返回 401；下载走 `HF_ENDPOINT=https://hf-mirror.com`。原始"220 万文件"仅为量级假设，**实际文件数以流式读取时统计为准**，报告中的分母一律用实测值。
+
+---
+
 
 ## 1. 项目总览与量化验收标准（Definition of Done）
 
 ### 1.1 全链路数据生命周期（V2 + V1 统一视角）
 
 ```text
-[Stage 0] 原始多语言开源语料分片摄入 (bigcode/starcoderdata: Py 120万 + JS 50万 + C++ 50万 = 220万文件, ~18-25GB)
+[Stage 0] 原始多语言开源语料分片摄入 (bigcode/starcoderdata 子集: Py 24片 + JS 20片 + C++ 16片 = 60片 ≈23GB, 见 §0.1)
     │     Sharded Parquet + 原子 .done Checkpoint + 内容寻址 Manifest (支持 kill -9 断点续跑)
     ▼
 [Stage 1] DataTrove 流式清洗漏斗 (LocalPipelineExecutor, 零全量内存加载)
@@ -23,13 +50,15 @@
     ▼
 [Stage 3] Ray Data CPU+GPU 异构流式推理、L3 SemDeDup 与多语言流式去污
     ├── 3A: Ray Data Streaming + GPU Actor 单次批推理 BGE-small-en-v1.5 抽取全量 384-d Embedding (一鱼三吃)
-    ├── 3B: 多语言 OOF 质量分类器蒸馏 (2,000~3,000 条 3 语言教师打分 → BGE + Tree-sitter 静态特征 → LightGBM/Ridge) → 全量批打分过滤
+    ├── 3B: 多语言 OOF 质量分类器蒸馏 (2,000~3,000 条 3 语言教师打分，其中 100 条双打分 → BGE + Tree-sitter 静态特征 → LightGBM/Ridge) → 全量批打分过滤
     ├── 3C: L3 FAISS K-Means 聚类 + 簇内检索 SemDeDup (消灭 O(N²); 含同源 V1 24,497 条 2375s→数十秒回归压测)
-    └── 3D: N-gram 倒排预筛 + FAISS 流式去污 (EvalPlus + LiveCodeBench + MultiPL-E JS/C++)
+    ├── 3D: N-gram 倒排预筛 + FAISS 流式去污 (EvalPlus + LiveCodeBench + MultiPL-E JS/C++)
+    └── 3E: 零训练下游信号 —— 用固定基座对留出真实仓库算 bits-per-byte，对比清洗前后 (D3)
     ▼
-[Stage 4] 双出口产物交付 (不训模型，用硬核工程与质量指标闭环)
+[Stage 4] 三出口产物交付 (不训模型，用硬核工程与质量指标闭环)
     ├── 出口 A (预训练/中训): 按语言配比 (Py 60%/JS 20%/C++ 20%) → 仓库级文件拼接 → 50% FIM (PSM/SPM) → 外存分桶 Shuffle → 多进程 Qwen Tokenizer → uint32 mmap (.bin + .idx) + 多 Worker DataLoader 吞吐压测
-    └── 出口 B (衔接 V1 后训练): 高分去重去污 Python 池 → AST 函数抽取 + 聚类多样化采样 → python_oss_seeds.parquet (严格对齐 CodeSample Schema + 跨阶段契约集成测试)
+    ├── 出口 B (衔接 V1 后训练): 高分去重去污 Python 池 → AST 函数抽取 + 聚类多样化采样 → python_oss_seeds.parquet (严格对齐 CodeSample Schema + 跨阶段契约集成测试)
+    └── 出口 C (数据发布, D6): 清洗后各语言语料 → ModelScope 数据集 (数据集卡片 + 溯源与许可证说明 + 发布校验)
 ```
 
 ### 1.2 量化成功验收标准（全部直接反哺简历实测数字）
@@ -37,10 +66,14 @@
 | 验收维度 | 硬性指标 / 产物要求 |
 | :--- | :--- |
 | **1. 版本隔离与 CI 绿灯** | 动手前对 V1 打 `git tag v1.0-posttrain-ablation`；`pyproject.toml` 新增 `[project.optional-dependencies] scale` 分组；重型框架懒加载 + `pytest.importorskip`；GitHub Actions `pip install -e ".[dev]"` + `pytest` 保持全绿且 `< 10s`。 |
-| **2. 流式分片与容错** | 完成 220 万文件分片摄入与 DataTrove Stage 1 清洗；在 **16GB RAM 上限**内零 OOM；构造 `kill -9` 中断重跑测试，验证跳过已完成分片且最终分片 SHA-256 逐字节一致；输出清洗漏斗表与 **60 条（每语言 20 条）人工抽检误杀率报告**。 |
-| **3. L1/L2/L3 去重与性能压测** | ① PySpark L1 实测低内存下 **Shuffle Read/Write 与 Disk Spill** 日志/指标；<br>② DataTrove L2 外存 4-Stage MinHash 在 16GB RAM 内跑通全量，并对比单机 `datasketch` OOM 临界点；<br>③ FAISS L3 SemDeDup 在 V1 同源 `24,497` 条数据上将去重耗时从 **2,375s 压降至数十秒级**，并稳定扩展至 100 万+ 幸存语料，汇报去重前后最近邻平均距离提升。 |
-| **4. 异构推理、分类器与去污** | Ray Data CPU+GPU 流水线记录端到端 `docs/s`、GPU 利用率与背压峰值 RSS 曲线（对比串行全量基线）；3 语言 OOF 分类器汇报分语言 5 折 Spearman/MAE/F1 与清洗前后质量分分布右移；EvalPlus + LiveCodeBench + MultiPL-E 零全量密集矩阵 OOM 去污报告。 |
+| **2. 流式分片与容错** | 完成**子集 60 片（Py 24 / JS 20 / C++ 16，≈23GB，D2）**的分片摄入与 DataTrove Stage 1 清洗；在 **32GB RAM 实机上限**内零 OOM（D1，禁止用 cgroup 人为放宽）；构造 `kill -9` 中断重跑测试，验证跳过已完成分片且最终分片 SHA-256 逐字节一致；输出清洗漏斗表（分母用实测文件数）与 **60 条（每语言 20 条）人工抽检误杀率报告**。 |
+| **3. L1/L2/L3 去重与性能压测** | ① PySpark L1 实测低内存下 **Shuffle Read/Write 与 Disk Spill** 日志/指标；<br>② DataTrove L2 外存 4-Stage MinHash 在 32GB RAM 内跑通全量，并对比单机 `datasketch` OOM 临界点；<br>③ FAISS L3 SemDeDup 在 V1 同源 `24,497` 条数据上相对**同算法 O(N²) 基线的绝对吞吐（docs/s、QPS）与复杂度对比**，并稳定扩展至子集全量幸存语料，汇报去重前后最近邻平均距离提升。 |
+| **4. 异构推理、分类器与去污** | Ray Data CPU+GPU 流水线记录端到端 `docs/s`、GPU 利用率与背压峰值 RSS 曲线（对比串行全量基线）；3 语言 OOF 分类器汇报分语言 5 折 Spearman/MAE/F1 与清洗前后质量分分布右移；**教师信度：100 条双打分的 Cohen's κ / Spearman（D5）**；EvalPlus + LiveCodeBench + MultiPL-E 零全量密集矩阵 OOM 去污报告。 |
 | **5. 入训分片带宽与种子契约** | `uint32 mmap` 分片通过完整性校验（token id 范围、FIM 特殊 token、repo 边界）；多 Worker DataLoader 实测随机读 `seq_len=4096` 带宽（`Tokens/sec`）显著高于单卡/八卡消费上限；`python_oss_seeds.parquet` 通过下游 `CodeSample` 契约集成测试。 |
+| **6. 零训练下游信号（新增, D3）** | 在**留出真实仓库**（不参与训练池，按 repo 划分避免泄漏）上，用固定基座计算 **bits-per-byte**：清洗后语料相对原始语料必须**显著下降**（bootstrap CI 不含 0），并给出分语言数值；模型与 tokenizer 版本写入报告，接口 `--model-path` 可替换。 |
+| **7. 语言分级交付（新增, D4）** | **Python 深做**：6 级清洗 + AST 函数抽取 + `python_oss_seeds.parquet` 出口；**JS/C++ 浅做**：复用同一套算子与分语言阈值，产出清洗/去重/去污统计，不要求 AST 与种子出口。两类指标在报告中分表呈现。 |
+| **8. 数据发布（新增, D6）** | 清洗后语料发布至 **ModelScope**：数据集页可访问、含**数据卡片**（语言配比、token 总量、清洗漏斗、去重率）、**溯源与许可证声明**（源自 `bigcode/starcoderdata`，保留原 license 字段与链接）、发布后抽样回读校验通过。 |
+
 
 ---
 
@@ -106,6 +139,7 @@ scale = [
     "pyspark>=3.5.0",
     "ray[data]>=2.30.0",
     "faiss-cpu>=1.8.0",
+    "modelscope>=1.15",
     "psutil>=5.9",
 ]
 ```
@@ -135,10 +169,11 @@ scale = [
 
 ### 3.2 Stage 0：多语言分片摄入与幂等容错（`sharded_io.py`, `ingest.py`）
 * **数据源**：`bigcode/starcoderdata`，按子目录流式拉取：
-  * `python`：`1,200,000` 条（24 个分片 × 50,000）
-  * `javascript`：`500,000` 条（10 个分片 × 50,000）
-  * `cpp`：`500,000` 条（10 个分片 × 50,000）
-  * 合计 **2,200,000 文件（44 个输入分片）**。支持 `HF_ENDPOINT=https://hf-mirror.com` + `HF_TOKEN` + 指数退避重试。
+  * `python`：24 个分片（共 59 片，≈9.4 GB）
+  * `javascript`：20 个分片（共 65 片，≈7.7 GB）
+  * `cpp`：16 个分片（共 48 片，≈5.5 GB）
+  * 合计 **60 个输入分片 ≈ 22.6 GB**（D2）。**文件数不预先假设**：以流式读取时的实测计数为准并写入报告分母。
+  * 该数据集为 `gated: "auto"`，需在网页接受条款并配置 `HF_TOKEN`；支持 `HF_ENDPOINT=https://hf-mirror.com` + 指数退避重试。
 * **原子写与断点续跑契约**：
   * 每个分片先写入 `shard_XXXXX.parquet.tmp`，`fsync` 后原子 `os.replace` 为 `shard_XXXXX.parquet`，再落盘 `shard_XXXXX.done`（含行数与 SHA-256）；
   * `--resume` 启动时扫描 `.done` 清单跳过已完成分片；每个 Stage 完成后生成内容寻址 `stage_manifest.json`（记录 git commit、config hash、输入/输出分片 SHA-256、耗时与峰值 RSS）。
@@ -205,14 +240,14 @@ scale = [
 所有报告由 `src/scale/report_writer.py` 从各阶段 `stage_manifest.json` 与 benchmark JSON 自动渲染至 `reports_scale/`：
 
 1. **`01_ingest_and_cleaning_funnel.md`**：3 语言摄入统计、6 级清洗漏斗表（按语言拆解留存率）、峰值内存与吞吐（`docs/s`, `MB/s`）、断点续跑一致性验证结果、60 条淘汰样本人工误杀审计区。
-2. **`02_dedup_scale_and_v1_benchmark.md`**：PySpark L1 去重与低内存 Shuffle/Disk Spill 统计；DataTrove L2 外存 MinHash 各阶段耗时/临时盘/峰值 RSS 及 `datasketch` OOM 临界点对比；FAISS L3 SemDeDup 在 **V1 同源 24,497 条（2,375s → XXs）** 与 **百万级全量** 的性能与多样性（最近邻平均距离）报告。
-3. **`03_ray_hetero_and_quality_distill.md`**：Ray Data 流式背压 vs 串行基线的吞吐与内存曲线；3 语言 OOF 分类器 5 折 Spearman/MAE/F1；清洗前后分语言质量分分布直方图统计。
+2. **`02_dedup_scale_and_v1_benchmark.md`**：PySpark L1 去重与低内存 Shuffle/Disk Spill 统计；DataTrove L2 外存 MinHash 各阶段耗时/临时盘/峰值 RSS 及 `datasketch` OOM 临界点对比；FAISS L3 SemDeDup 在 **V1 同源 24,497 条**上的**绝对吞吐（docs/s、QPS）与 O(N²) 基线复杂度对比**，以及子集全量的性能与多样性（最近邻平均距离）报告。
+3. **`03_ray_hetero_and_quality_distill.md`**：Ray Data 流式背压 vs 串行基线的吞吐与内存曲线；3 语言 OOF 分类器 5 折 Spearman/MAE/F1；**教师信度（100 条双打分的 Cohen's κ / Spearman，D5）**；清洗前后分语言质量分分布直方图统计。
 4. **`04_multilang_decontamination.md`**：EvalPlus + LiveCodeBench + MultiPL-E (JS/C++) 双模流式去污命中统计、语义阈值敏感性扫描表（`0.80 / 0.85 / 0.90`）与 Top-15 边界样例审计。
-5. **`05_mmap_dataloader_and_seeds.md`**：最终语料 Token 总量与语言配比、FIM 比例与序列打包效率、`num_workers=1/4/8/16` 下 `mmap` DataLoader `Tokens/sec` 吞吐表、以及导出给 V1 的 `python_oss_seeds.parquet` 质量分布与契约校验结果。
+5. **`05_mmap_dataloader_and_seeds.md`**：最终语料 Token 总量与语言配比、FIM 比例与序列打包效率、`num_workers=1/4/8/16` 下 `mmap` DataLoader `Tokens/sec` 吞吐表、导出给 V1 的 `python_oss_seeds.parquet` 质量分布与契约校验结果，以及 **Stage 3E 的 bits-per-byte 下游信号表（清洗前 vs 清洗后，分语言，bootstrap CI，D3）** 与 **ModelScope 数据集发布信息与数据卡片摘要（D6）**。
 
 ---
 
-## 5. 分阶段实施里程碑（总计 ~10–12 天）
+## 5. 分阶段实施里程碑（总计 ~9–10 天，D1–D6 锁单后重估）
 
 | Milestone | 核心交付内容 | 验证方式 |
 | :--- | :--- | :--- |
@@ -221,7 +256,8 @@ scale = [
 | **M2（2.5 天）** | `spark_dedup.py` + `minhash_external.py` + `semdedup_faiss.py` + `benchmark_v1_vs_v2.py` | V1 同源 `24,497` 条回归提速对比 + 云端低内存 Spill 与 OOM 临界点测试 |
 | **M3（2 天）** | `ray_embed_score.py` + `stream_decontam.py` | 微型流式单测 + 云端 GPU 10 万条背压试跑 + 2,400 条教师打分与 OOF 分类器验证 |
 | **M4（2 天）** | `mmap_packer.py` + `bench_mmap_loader.py` + `seed_exporter.py` + `report_writer.py` + `run_scale_pipeline.py` | 离线 `mmap` 往返校验 + `CodeSample` 跨阶段集成测试 |
-| **M5（2~3 天）** | 云端 220 万文件全量运行（CPU 机跑 Stage 0/1/2/4 + 单卡 4090 2~3h 跑 Stage 3），自动生成 5 份报告，更新总 `README.md` 与简历实测数字 | 全量 5 份报告齐全、零 OOM、CI 绿灯 |
+| **M5（2~3 天）** | 云端子集 60 片全量运行（32GB CPU 机跑 Stage 0/1/2/4 + 单卡 4090 2~3h 跑 Stage 3），自动生成 5 份报告，更新总 `README.md` 与简历实测数字 | 全量 5 份报告齐全、零 OOM、CI 绿灯 |
+| **M6（0.5~1 天，新增）** | 交付收尾：`Stage 3E` bits-per-byte 下游信号（D3）、ModelScope 数据集发布与数据卡片（D6）、教师 100 条双打分信度表（D5） | 三项产物齐全并写入报告 03/05 |
 
 ---
 
