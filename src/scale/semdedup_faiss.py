@@ -23,6 +23,8 @@ K 份**：先训练 K 个球面质心（``K = 1024 ~ 2048``），每个文档只
 from __future__ import annotations
 
 import json
+import math
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +94,9 @@ def _quality_order(count: int, quality: np.ndarray | None) -> list[int]:
     scores = np.asarray(quality, dtype=np.float64).reshape(-1)
     if scores.shape[0] != count:
         raise ValueError(f"quality has {scores.shape[0]} entries but matrix has {count} rows")
+    # NaN 表示"未打分"。`sorted(key=(-nan, i))` 的比较全为 False，排序结果**未定义**，
+    # 择优会静默失效 —— 按文档语义降级为 0.0（低于任何已打分文档，等同"最后才选它"）。
+    scores = np.nan_to_num(scores, nan=0.0)
     # 先按 index 升序，再稳定排序到分数降序：平局时保留较小 index，结果确定
     return sorted(range(count), key=lambda index: (-float(scores[index]), index))
 
@@ -237,36 +242,172 @@ class SemdedupResult:
         }
 
 
-def load_embeddings(emb_dir: Path, *, lang: str | None = None) -> tuple[list[str], np.ndarray, dict[str, float]]:
-    """Load every embedding shard, returning ``(doc_ids, matrix, quality)``."""
+def _flat_embedding_column(table: Any) -> np.ndarray:
+    """Flatten one Arrow ``embedding`` column into a contiguous ``float32`` array.
+
+    ``to_pylist()`` would materialise 384 Python floats per row; at Python-pool scale
+    (923,588 × 384) that is ~355 M float objects and a multi-GB transient peak. Arrow's
+    flatten + ``to_numpy`` walks the contiguous buffer instead.
+
+    Lengths are checked **before** flattening: a variable-length list column whose rows
+    disagree (corrupt shard, or two models mixed into one directory) would otherwise
+    flatten to ``n*384`` values only by accident and silently reshape into garbage.
+    """
+    import pyarrow.compute as pc
+
+    column = table.column("embedding").combine_chunks()
+    lengths = pc.list_value_length(column)
+    distinct = np.unique(lengths.to_numpy(zero_copy_only=False))
+    if distinct.size > 1:
+        raise ValueError(
+            f"embedding 列里有多种向量长度 {sorted(int(value) for value in distinct)}："
+            "分片损坏或混入了不同模型/DIM 的输出"
+        )
+    return (
+        column.flatten()
+        .to_numpy(zero_copy_only=False)
+        .astype(np.float32, copy=False)
+    )
+
+
+def _count_rows(paths: list[Path], *, lang: str | None) -> list[int]:
+    """Return the number of rows each parquet will contribute (cheap metadata pass)."""
     import pyarrow.parquet as pq
 
+    if lang is None:
+        return [pq.ParquetFile(path).metadata.num_rows for path in paths]
+    counts: list[int] = []
+    for path in paths:
+        table = pq.read_table(path, columns=["lang"])
+        counts.append(sum(1 for value in table.column("lang").to_pylist() if value == lang))
+    return counts
+
+
+def load_embeddings(
+    emb_dir: Path, *, lang: str | None = None
+) -> tuple[list[str], np.ndarray, dict[str, float]]:
+    """Load every embedding shard, returning ``(doc_ids, matrix, quality)``.
+
+    The matrix is **preallocated from row counts** (parquet metadata, or a cheap
+    ``lang``-column scan when filtering) and filled shard by shard, so peak memory is
+    one matrix plus one shard instead of ``2 × matrix`` from ``np.vstack`` chaining.
+    """
+    import pyarrow.parquet as pq
+
+    paths = sorted(Path(emb_dir).glob("*.parquet"))
+    if not paths:
+        return [], np.zeros((0, 0), dtype=np.float32), {}
+
+    counts = _count_rows(paths, lang=lang)
+    total = sum(counts)
+    matrix: np.ndarray | None = None
     doc_ids: list[str] = []
-    vectors: list[np.ndarray] = []
     quality: dict[str, float] = {}
-    for path in sorted(Path(emb_dir).glob("*.parquet")):
+    filled = 0
+    for path, expected in zip(paths, counts, strict=True):
+        if expected == 0:
+            continue
         table = pq.read_table(path)
-        columns = set(table.column_names)
-        if lang is not None and "lang" in columns:
-            langs = table.column("lang").to_pylist()
-        else:
-            langs = None
         ids = table.column("doc_id").to_pylist()
-        raw = table.column("embedding").to_pylist()
-        scores = table.column("quality_score").to_pylist() if "quality_score" in columns else None
+        langs = table.column("lang").to_pylist() if lang is not None else None
+        scores = (
+            table.column("quality_score").to_pylist()
+            if "quality_score" in set(table.column_names)
+            else None
+        )
+        flat = _flat_embedding_column(table)
+        rows = len(ids)
+        if rows == 0:
+            continue
+        if flat.size % rows != 0:
+            raise ValueError(
+                f"{path}: embedding 长度 {flat.size} 不能被行数 {rows} 整除（分片损坏？）"
+            )
+        dim = flat.size // rows
+        if matrix is None:
+            matrix = np.empty((total, dim), dtype=np.float32)
+        elif matrix.shape[1] != dim:
+            raise ValueError(f"{path} 的向量维度 {dim} 与其他分片 {matrix.shape[1]} 不一致")
+
+        block = flat.reshape(rows, dim)
+        if langs is not None:
+            keep = np.fromiter((value == lang for value in langs), dtype=bool, count=rows)
+            block = block[keep]
+        if block.shape[0] == 0:
+            continue
+        matrix[filled : filled + block.shape[0]] = block
+        filled += block.shape[0]
+
         for position, doc_id in enumerate(ids):
             if langs is not None and langs[position] != lang:
                 continue
             doc_ids.append(str(doc_id))
-            vectors.append(np.asarray(raw[position], dtype=np.float32))
             if scores is not None and scores[position] is not None:
                 value = scores[position]
                 if not (isinstance(value, float) and np.isnan(value)):
                     quality[str(doc_id)] = float(value)
-    matrix = (
-        np.vstack(vectors) if vectors else np.zeros((0, 0), dtype=np.float32)
-    )
-    return doc_ids, matrix, quality
+
+    if matrix is None:
+        return doc_ids, np.zeros((0, 0), dtype=np.float32), quality
+    return doc_ids, matrix[:filled], quality
+
+
+def load_embedding_langs(emb_dir: Path, *, lang: str | None = None) -> dict[str, str]:
+    """Return ``{doc_id: lang}`` from the embedding shards, **without reading vectors**.
+
+    Stage 3A already writes ``lang`` next to every vector, so L3 can attach language to
+    its survivor list by reading two columns instead of re-scanning the 2.24 M-row corpus.
+    """
+    import pyarrow.parquet as pq
+
+    paths = sorted(Path(emb_dir).glob("*.parquet"))
+    if not paths:
+        raise FileNotFoundError(f"{emb_dir} 下没有 *.parquet")
+    mapping: dict[str, str] = {}
+    for path in paths:
+        table = pq.read_table(path, columns=["doc_id", "lang"])
+        ids = table.column("doc_id").to_pylist()
+        langs = table.column("lang").to_pylist()
+        for doc_id, value in zip(ids, langs, strict=True):
+            resolved = str(value)
+            if lang is not None and resolved != lang:
+                continue
+            mapping[str(doc_id)] = resolved
+    return mapping
+
+
+def restrict_to_kept(
+    doc_ids: list[str],
+    vectors: np.ndarray,
+    kept: dict[str, float],
+) -> tuple[list[str], np.ndarray, dict[str, float]]:
+    """Keep only the ``doc_ids`` present in ``kept``; attach ``kept``'s values as quality.
+
+    This is the **3B → 3C handoff**. Stage 3A writes vectors with ``quality_score = NaN``
+    (nothing has been scored yet), and Stage 3B's ``apply_quality_scores`` writes the
+    filtered corpus to ``scored/``. Without this filter, L3 would still cluster the full
+    L2 pool and see no quality signal at all -- it would keep cluster representatives by
+    original row order instead of by score, and never drop the documents 3B rejected.
+
+    ``kept`` maps every surviving ``doc_id`` to its score; unscored-but-kept documents
+    carry ``NaN`` and are deliberately **kept** (see :func:`apply_quality_scores`) while
+    contributing no quality value, so :func:`semdedup` falls back to its default 0.0 and
+    prefers scored documents when choosing a cluster representative.
+    """
+    if vectors.shape[0] != len(doc_ids):
+        raise ValueError(
+            f"vectors({vectors.shape[0]}) 与 doc_ids({len(doc_ids)}) 数量不一致"
+        )
+    mask = np.fromiter((doc_id in kept for doc_id in doc_ids), dtype=bool, count=len(doc_ids))
+    if not mask.any():
+        return [], np.zeros((0, vectors.shape[1] if vectors.ndim == 2 else 0), dtype=np.float32), {}
+    selected = [doc_id for doc_id, keep in zip(doc_ids, mask, strict=True) if keep]
+    quality = {
+        doc_id: kept[doc_id]
+        for doc_id in selected
+        if isinstance(kept[doc_id], float) and math.isfinite(kept[doc_id])
+    }
+    return selected, vectors[mask], quality
 
 
 def semdedup(
@@ -350,6 +491,52 @@ def write_removals(path: Path, remove_ids: list[str], summary: dict[str, Any]) -
     )
 
 
+def write_kept_documents(
+    path: Path,
+    *,
+    kept_ids: list[str] | tuple[str, ...],
+    cluster_of: dict[str, int],
+    lang_of: dict[str, str] | None = None,
+    summary: dict[str, Any] | None = None,
+) -> Path:
+    """Write the L3 survivor list (JSONL ``doc_id/lang/cluster_id``) + a summary sidecar.
+
+    为什么不是「只写 doc_id 列表」：3D 去污与 4B 种子导出都要按语言分桶，而语料分片里
+    ``cluster_id`` 列还是 null —— L3 的簇号只有这里能落盘，下游按 ``doc_id`` join 一次就能
+    把 ``cluster_id`` 写回 `CodeFileRecord`。
+
+    为什么不用 ``path.write_text``：2.24 M 行 ≈ 90 MB，整块拼字符串再写会白占一倍内存；
+    这里流式写 ``.tmp``、`fsync` 后 `os.replace`，保证下游读到的要么是旧文件、要么是完整
+    新文件 —— 与 `sharded_io` 对分片的承诺同一口径。
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8", newline="\n") as handle:
+        for doc_id in kept_ids:
+            record: dict[str, Any] = {"doc_id": doc_id}
+            if lang_of is not None:
+                record["lang"] = lang_of.get(doc_id, "")
+            try:
+                record["cluster_id"] = int(cluster_of[doc_id])
+            except KeyError as exc:
+                raise ValueError(
+                    f"kept id {doc_id!r} 不在 cluster_of 里：保留集与簇号必须由同一次 "
+                    "semdedup(collect_ids=True) 产生"
+                ) from exc
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    if summary is not None:
+        sidecar = path.with_suffix(".summary.json")
+        sidecar.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+    return path
+
+
 __all__ = [
     "DEFAULT_CLUSTERS",
     "DEFAULT_THRESHOLD",
@@ -357,9 +544,12 @@ __all__ = [
     "assign_clusters",
     "bruteforce_dedup",
     "dedup_cluster",
+    "load_embedding_langs",
     "load_embeddings",
     "normalise_rows",
+    "restrict_to_kept",
     "semdedup",
     "train_kmeans",
+    "write_kept_documents",
     "write_removals",
 ]

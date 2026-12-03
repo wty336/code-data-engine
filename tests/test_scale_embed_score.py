@@ -233,7 +233,7 @@ def test_local_embed_roundtrips_through_semdedup_loader(tmp_path: Path) -> None:
     summary = run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
     assert summary["rows_encoded"] == 9
     assert summary["shards_written"] == 3
-    assert summary["layout"].startswith("1:1")
+    assert summary["layout"].startswith("flat output")
 
     doc_ids, matrix, quality = load_embeddings(emb)
     assert matrix.shape == (9, EMBEDDING_DIM)
@@ -255,6 +255,8 @@ def test_local_embed_resumes_at_shard_granularity(tmp_path: Path) -> None:
     assert second["rows_encoded"] == 0
     after = {path.name: path.read_bytes() for path in emb.glob("*.parquet")}
     assert before == after  # 续跑不重写，字节也不变
+    # rows_encoded 只算本次新写；磁盘上实际有多少必须单独给出，否则"全续跑=0 条"会误导。
+    assert second["rows_on_disk"] == first["rows_encoded"] == 6
 
 
 def test_local_embed_filters_languages(tmp_path: Path) -> None:
@@ -611,9 +613,37 @@ def test_apply_quality_scores_is_resumable(tmp_path: Path) -> None:
     scores = {f"p_00001_{index:06d}": 4.0 for index in range(6)}
     first = apply_quality_scores(stage1, out, scores=scores, show_progress=False)
     assert first["shards_written"] == 2
+    assert (out / "quality_manifest.json").is_file()
     second = apply_quality_scores(stage1, out, scores=scores, show_progress=False)
     assert second["shards_written"] == 0
     assert second["shards_skipped"] == 2
+
+
+def test_apply_quality_scores_refuses_resume_after_model_changed(tmp_path: Path) -> None:
+    stage1 = tmp_path / "stage1"
+    out = tmp_path / "out"
+    _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(4)], per_shard=2)
+    scores = {f"p_00001_{index:06d}": 4.0 for index in range(4)}
+    apply_quality_scores(stage1, out, scores=scores, show_progress=False)
+    rescored = {f"p_00001_{index:06d}": 1.0 for index in range(4)}
+    with pytest.raises(ValueError, match="分数指纹"):
+        apply_quality_scores(stage1, out, scores=rescored, show_progress=False)
+
+
+def test_apply_quality_scores_refuses_resume_after_threshold_changed(
+    tmp_path: Path,
+) -> None:
+    stage1 = tmp_path / "stage1"
+    out = tmp_path / "out"
+    _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(4)], per_shard=2)
+    scores = {f"p_00001_{index:06d}": 2.5 for index in range(4)}
+    apply_quality_scores(
+        stage1, out, scores=scores, thresholds={"python": 2.0}, show_progress=False
+    )
+    with pytest.raises(ValueError, match="阈值"):
+        apply_quality_scores(
+            stage1, out, scores=scores, thresholds={"python": 3.0}, show_progress=False
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -641,7 +671,7 @@ def test_score_shards_joins_ast_metrics_per_shard(tmp_path: Path) -> None:
     assert scores.by_lang["python"].__len__() == 4
 
 
-def test_score_shards_refuses_missing_alignment(tmp_path: Path) -> None:
+def test_score_shards_refuses_incomplete_embedding_run(tmp_path: Path) -> None:
     stage1 = tmp_path / "stage1"
     emb = tmp_path / "emb"
     _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(6)], per_shard=3)
@@ -652,7 +682,33 @@ def test_score_shards_refuses_missing_alignment(tmp_path: Path) -> None:
     model = train_quality_model(
         np.zeros((4, feature_dim), dtype=np.float32), np.ones(4, dtype=np.float32)
     )
-    with pytest.raises(ValueError, match="embedding 分片缺"):
+    with pytest.raises(ValueError, match="3A 未完成"):
+        score_shards(stage1, emb, model, show_progress=False)
+
+
+def test_score_shards_refuses_embedding_without_manifest(tmp_path: Path) -> None:
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(stage1, [_row("p_00001_000000")], per_shard=1)
+    # 手工造一个看起来"已完成"的 emb 分片，但没有 manifest —— Ray 路径的形态。
+    commit_shard(
+        emb,
+        0,
+        [
+            {
+                "doc_id": "p_00001_000000",
+                "lang": "python",
+                "embedding": [0.0] * EMBEDDING_DIM,
+                "quality_score": float("nan"),
+            }
+        ],
+        schema=EMBEDDING_ARROW_SCHEMA,
+    )
+    feature_dim = len(quality_feature_names())
+    model = train_quality_model(
+        np.zeros((4, feature_dim), dtype=np.float32), np.ones(4, dtype=np.float32)
+    )
+    with pytest.raises(ValueError, match="embed_manifest"):
         score_shards(stage1, emb, model, show_progress=False)
 
 
@@ -682,7 +738,195 @@ def test_table_to_vectors_reads_empty_table() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 9. Ray 路径：缺依赖时必须给出可执行的报错，而不是 ImportError 深栈
+# 9. M2 的真实输入形态：语言目录 + datatrove part 目录 + 1:1 映射清单
+# --------------------------------------------------------------------------- #
+def _write_nested(
+    root: Path, groups: dict[str, list[dict]], *, per_shard: int = 2
+) -> None:
+    """Create ``root/<group>/shard_XXXXX.parquet`` shards for each group."""
+    for group, rows in groups.items():
+        directory = root / group
+        for offset in range(0, len(rows), per_shard):
+            commit_shard(
+                directory,
+                offset // per_shard,
+                rows[offset : offset + per_shard],
+                schema=CODE_FILE_RECORD_ARROW_SCHEMA,
+            )
+
+
+def test_discover_shard_groups_handles_flat_part_and_language_layouts(
+    tmp_path: Path,
+) -> None:
+    from src.scale.ray_embed_score import discover_shard_groups
+
+    flat = tmp_path / "flat"
+    _write_stage1(flat, [_row("p_00001_000000")])
+    assert [group.name for group in discover_shard_groups(flat)] == [""]
+
+    nested = tmp_path / "l2"
+    _write_nested(
+        nested,
+        {
+            "python/part-00000": [_row("p_00001_000000")],
+            "python/part-00001": [_row("p_00001_000001")],
+            "cpp/part-00000": [_row("c_00001_000000", lang="cpp")],
+        },
+    )
+    names = [group.name for group in discover_shard_groups(nested)]
+    assert names == ["cpp/part-00000", "python/part-00000", "python/part-00001"]
+
+
+def test_local_embed_reads_nested_part_dirs_with_global_indexes(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import plan_shard_units, read_embed_manifest
+
+    stage1 = tmp_path / "l2"
+    emb = tmp_path / "emb" / "python"
+    _write_nested(
+        stage1,
+        {
+            "python/part-00000": [_row("p_00001_000000"), _row("p_00001_000001")],
+            "python/part-00001": [_row("p_00001_000002")],
+        },
+    )
+    summary = run_local_embed(
+        stage1 / "python", emb, encoder=HashEncoder(), show_progress=False
+    )
+    assert summary["shards_planned"] == 2
+    assert summary["shards_written"] == 2
+    assert summary["rows_encoded"] == 3
+    assert summary["input_groups"] == 2
+
+    doc_ids, matrix, _ = load_embeddings(emb)
+    assert doc_ids == ["p_00001_000000", "p_00001_000001", "p_00001_000002"]
+    assert matrix.shape == (3, EMBEDDING_DIM)
+
+    manifest = read_embed_manifest(emb)
+    assert manifest is not None
+    assert [entry["output_index"] for entry in manifest["mapping"]] == [0, 1]
+    assert [entry["group"] for entry in manifest["mapping"]] == [
+        "part-00000",
+        "part-00001",
+    ]
+    # 全局索引与 plan 一致（续跑语义靠它）
+    assert [unit.output_index for unit in plan_shard_units(stage1 / "python")] == [0, 1]
+
+
+def test_local_embed_resume_reports_reused_existing_truthfully(tmp_path: Path) -> None:
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(4)], per_shard=2)
+    run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+    second = run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+    assert second["reused_existing"] is True
+    assert second["docs_per_sec"] is None  # 没干活就不能报吞吐
+
+
+def test_local_embed_refuses_resume_after_input_shard_set_changed(
+    tmp_path: Path,
+) -> None:
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(2)], per_shard=1)
+    run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+    # 输入多了一个分片：旧 .done 的索引会指向不同文档，必须拒绝而不是接着跑。
+    commit_shard(
+        stage1,
+        2,
+        [_row("p_00001_000099")],
+        schema=CODE_FILE_RECORD_ARROW_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="输入指纹"):
+        run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+
+
+def test_local_embed_refuses_resume_after_encoding_config_changed(
+    tmp_path: Path,
+) -> None:
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(stage1, [_row(f"p_00001_{index:06d}") for index in range(2)], per_shard=1)
+    run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+    with pytest.raises(ValueError, match="编码配置"):
+        run_local_embed(
+            stage1, emb, encoder=HashEncoder(), max_chars=512, show_progress=False
+        )
+
+
+def test_local_embed_refuses_shards_without_manifest(tmp_path: Path) -> None:
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(stage1, [_row("p_00001_000000")], per_shard=1)
+    commit_shard(
+        emb,
+        0,
+        [
+            {
+                "doc_id": "p_00001_000000",
+                "lang": "python",
+                "embedding": [0.0] * EMBEDDING_DIM,
+                "quality_score": float("nan"),
+            }
+        ],
+        schema=EMBEDDING_ARROW_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="embed_manifest"):
+        run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+
+
+def test_score_shards_works_on_nested_input(tmp_path: Path) -> None:
+    stage1 = tmp_path / "l2"
+    emb = tmp_path / "emb" / "python"
+    metrics = json.dumps({"n_functions": 2, "n_lines": 20})
+    rows = [
+        _row(f"p_00001_{index:06d}", ast_metrics_json=metrics) for index in range(4)
+    ]
+    _write_nested(stage1, {"python/part-00000": rows[:2], "python/part-00001": rows[2:]})
+    run_local_embed(stage1 / "python", emb, encoder=HashEncoder(), show_progress=False)
+
+    feature_dim = len(quality_feature_names())
+    rng = np.random.default_rng(5)
+    model = train_quality_model(
+        rng.standard_normal((40, feature_dim)).astype(np.float32),
+        np.clip(2.5 + rng.standard_normal(40), 0.0, 5.0).astype(np.float32),
+        n_estimators=40,
+    )
+    scores = score_shards(stage1 / "python", emb, model, show_progress=False)
+    assert len(scores.scores) == 4
+
+
+def test_apply_quality_scores_flattens_nested_input(tmp_path: Path) -> None:
+    stage1 = tmp_path / "l2"
+    out = tmp_path / "scored"
+    rows = [_row(f"p_00001_{index:06d}") for index in range(4)]
+    _write_nested(stage1, {"python/part-00000": rows[:2], "python/part-00001": rows[2:]})
+    summary = apply_quality_scores(
+        stage1 / "python",
+        out,
+        scores={row["doc_id"]: 4.0 for row in rows},
+        show_progress=False,
+    )
+    assert summary["rows_in"] == 4
+    assert summary["rows_out"] == 4
+    assert sorted(path.name for path in out.glob("shard_*.parquet")) == [
+        "shard_00000.parquet",
+        "shard_00001.parquet",
+    ]
+
+
+def test_group_keys_prefers_cluster_then_repo_then_doc() -> None:
+    from src.scale.ray_embed_score import group_keys
+
+    rows = [
+        {"doc_id": "a", "cluster_id": 7, "repo_name": "r/a"},
+        {"doc_id": "b", "cluster_id": None, "repo_name": "r/b"},
+        {"doc_id": "c", "cluster_id": None, "repo_name": ""},
+    ]
+    assert group_keys(rows) == ["cluster_7", "repo_r/b", "doc_c"]
+
+
+# --------------------------------------------------------------------------- #
+# 10. Ray 路径：缺依赖时必须给出可执行的报错，而不是 ImportError 深栈
 # --------------------------------------------------------------------------- #
 def test_run_ray_embed_without_ray_raises_actionable_error(tmp_path: Path) -> None:
     try:
@@ -708,3 +952,318 @@ def test_stage3_cli_fails_fast_before_loading_the_model(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit, match="没有已提交分片"):
         main(["--stage", "3", "--stage1-dir", str(tmp_path)])
+
+
+# --------------------------------------------------------------------------- #
+# 11. Ray 预处理的语言过滤 + 3B 分数读取 + 流式教师抽样
+# --------------------------------------------------------------------------- #
+def test_prepare_ray_batch_filters_languages_before_the_gpu() -> None:
+    """`--embed-ray --langs python` 若不在此过滤，会静默把三语言一起编码。"""
+    from src.scale.ray_embed_score import _prepare_ray_batch
+
+    batch = pa.table(
+        {
+            "doc_id": ["a", "b", "c"],
+            "lang": ["python", "javascript", "python"],
+            "content": ["x" * 10, "y" * 10, "z" * 3],
+        }
+    )
+    out = _prepare_ray_batch(batch, max_chars=4, languages=["python"])
+    assert out.column("doc_id").to_pylist() == ["a", "c"]
+    assert out.column("text").to_pylist() == ["xxxx", "zzz"]
+    # 全部被过滤掉的 batch 也要返回合法空表，而不是让 Ray 拿到 None
+    empty = _prepare_ray_batch(batch, languages=["cpp"])
+    assert empty.num_rows == 0
+    assert empty.column_names == ["doc_id", "lang", "text"]
+
+
+def test_load_scored_quality_keeps_unscored_as_nan(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import load_scored_quality
+
+    scored = tmp_path / "scored"
+    good = _row("p_00001_000000")
+    good["quality_score"] = 4.25
+    unscored = _row("p_00001_000001")  # 保持 NaN：未打分 ≠ 低分
+    commit_shard(
+        scored, 0, [good, unscored], schema=CODE_FILE_RECORD_ARROW_SCHEMA
+    )
+    scores = load_scored_quality(scored)
+    assert scores["p_00001_000000"] == pytest.approx(4.25)
+    assert math.isnan(scores["p_00001_000001"])
+
+
+def test_load_scored_quality_rejects_empty_dir(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import load_scored_quality
+
+    with pytest.raises(FileNotFoundError, match="apply_quality_scores"):
+        load_scored_quality(tmp_path)
+
+
+def test_stream_teacher_sample_reads_nested_layout(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import stream_teacher_sample
+
+    stage1 = tmp_path / "l2"
+    py_rows = [
+        _row(f"p_00001_{index:06d}", size_bytes=100 + index * 100) for index in range(50)
+    ]
+    js_rows = [
+        _row(f"j_00001_{index:06d}", lang="javascript", size_bytes=100 + index * 100)
+        for index in range(30)
+    ]
+    _write_nested(
+        stage1,
+        {
+            "python/part-00000": py_rows[:25],
+            "python/part-00001": py_rows[25:],
+            "javascript/part-00000": js_rows,
+        },
+        per_shard=10,
+    )
+
+    sample = stream_teacher_sample(
+        stage1, per_lang={"python": 5, "javascript": 3}, seed=7
+    )
+    assert len(sample) == 8
+    assert {row["lang"] for row in sample} == {"python", "javascript"}
+    assert all("content" in row for row in sample)  # 回捞的是完整行
+    py_sizes = sorted(row["size_bytes"] for row in sample if row["lang"] == "python")
+    assert py_sizes[0] <= 600  # 覆盖小体积分位
+    assert py_sizes[-1] >= 4000  # 覆盖大体积分位
+
+
+def test_stream_teacher_sample_quota_above_pool_returns_whole_language(
+    tmp_path: Path,
+) -> None:
+    from src.scale.ray_embed_score import stream_teacher_sample
+
+    stage1 = tmp_path / "l2"
+    _write_nested(
+        stage1, {"cpp/part-00000": [_row("c_00001_000000", lang="cpp")]}, per_shard=1
+    )
+    sample = stream_teacher_sample(stage1, per_lang={"cpp": 10})
+    assert [row["doc_id"] for row in sample] == ["c_00001_000000"]
+
+# --------------------------------------------------------------------------- #
+# 12. 3B 全链路：蒸馏 → 全量打分 → 阈值回写（无 API）
+# --------------------------------------------------------------------------- #
+def _make_quality_pool(
+    tmp_path: Path,
+) -> tuple[Path, Path, dict[str, float], list[dict], list[dict]]:
+    """Tiny 2-language pool + embeddings + fake teacher labels."""
+    l2 = tmp_path / "l2"
+    emb = tmp_path / "emb"
+    py = [
+        _row(
+            f"p_00001_{index:06d}",
+            repo_name=f"owner/repo{index % 3}",
+            ast_metrics_json=json.dumps({"n_functions": index % 4, "n_lines": 10 + index}),
+        )
+        for index in range(8)
+    ]
+    js = [
+        _row(
+            f"j_00001_{index:06d}",
+            lang="javascript",
+            repo_name=f"owner/js{index % 2}",
+            ast_metrics_json=json.dumps({"n_functions": index % 3, "n_lines": 8 + index}),
+        )
+        for index in range(6)
+    ]
+    _write_nested(l2, {"python/part-00000": py, "javascript/part-00000": js}, per_shard=4)
+    for lang in ("python", "javascript"):
+        run_local_embed(l2 / lang, emb / lang, encoder=HashEncoder(), show_progress=False)
+    labels = {
+        **{row["doc_id"]: float(index % 5) for index, row in enumerate(py[:6])},
+        **{row["doc_id"]: float(index % 5) for index, row in enumerate(js[:4])},
+    }
+    return l2, emb, labels, py, js
+
+
+def test_parse_stage3_only_defaults_and_validation() -> None:
+    from scripts.run_scale_stage import _parse_stage3_only
+
+    assert _parse_stage3_only(None) == ["embed"]
+    assert _parse_stage3_only("teacher, score") == ["teacher", "score"]
+    with pytest.raises(SystemExit, match="未知"):
+        _parse_stage3_only("l1")
+
+
+def test_parse_teacher_sample_respects_language_alignment() -> None:
+    from scripts.run_scale_stage import _parse_teacher_sample
+
+    assert _parse_teacher_sample(None, ["python", "cpp"]) == {
+        "python": 1200,
+        "cpp": 600,
+    }
+    assert _parse_teacher_sample("10,20", ["python", "cpp"]) == {
+        "python": 10,
+        "cpp": 20,
+    }
+    with pytest.raises(SystemExit, match="语言"):
+        _parse_teacher_sample("10", ["python", "cpp"])
+
+
+def test_save_and_load_quality_scores_roundtrip(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import (
+        QualityScores,
+        load_quality_scores,
+        save_quality_scores,
+    )
+
+    scores = QualityScores(
+        scores={"a": 1.23456789, "b": 2.0},
+        by_lang={"python": [1.23456789, 2.0]},
+    )
+    path = save_quality_scores(tmp_path / "quality_scores.json", scores)
+    assert not (tmp_path / "quality_scores.json.tmp").exists()
+    back = load_quality_scores(path)
+    assert back.scores["a"] == pytest.approx(1.234568, abs=1e-6)
+    assert back.scores["b"] == pytest.approx(2.0)
+    assert back.by_lang["python"] == [pytest.approx(1.234568), 2.0]
+
+
+def test_train_quality_model_from_pool_and_score_pool(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import (
+        score_pool,
+        train_quality_model_from_pool,
+    )
+
+    l2, emb, labels, py, js = _make_quality_pool(tmp_path)
+    result = train_quality_model_from_pool(
+        l2,
+        emb,
+        labels,
+        langs=["python", "javascript"],
+        folds=2,
+        n_estimators=20,
+    )
+    assert result.labelled_by_lang == {"javascript": 4, "python": 6}
+    assert set(result.oof.per_lang) == {"python", "javascript"}
+    assert not np.isnan(result.oof.predictions).any()
+
+    scores = score_pool(l2, emb, result.model, langs=["python", "javascript"])
+    assert len(scores.scores) == len(py) + len(js)
+    assert len(scores.by_lang["python"]) == len(py)
+    assert all(0.0 <= value <= 5.0 for value in scores.scores.values())
+
+
+def test_stage3_apply_cli_writes_scored_dirs(tmp_path: Path) -> None:
+    from scripts.run_scale_stage import main
+    from src.scale.ray_embed_score import (
+        save_quality_scores,
+        score_pool,
+        train_quality_model_from_pool,
+    )
+
+    l2, emb, labels, _py, _ = _make_quality_pool(tmp_path)
+    result = train_quality_model_from_pool(
+        l2, emb, labels, langs=["python", "javascript"], folds=2, n_estimators=20
+    )
+    scores = score_pool(l2, emb, result.model, langs=["python", "javascript"])
+    scores_path = save_quality_scores(tmp_path / "quality_scores.json", scores)
+
+    exit_code = main(
+        [
+            "--stage", "3", "--only", "apply",
+            "--l2-dir", str(l2),
+            "--scored-dir", str(tmp_path / "scored"),
+            "--quality-scores-out", str(scores_path),
+            "--langs", "python,javascript",
+            "--quality-floor", "0.0",
+        ]
+    )
+    assert exit_code == 0
+    scored_py = list((tmp_path / "scored" / "python").glob("shard_*.parquet"))
+    assert scored_py and scores_path.is_file()
+
+
+def test_parse_stage3_cli_accepts_teacher_flags(tmp_path: Path) -> None:
+    from scripts.run_scale_stage import build_parser
+
+    args = build_parser().parse_args(
+        [
+            "--stage", "3", "--only", "teacher,score,apply",
+            "--teacher-sample", "1200,600,600",
+            "--teacher-model", "deepseek-chat",
+            "--teacher-double-model", "qwen-max",
+            "--teacher-budget", "12.5",
+            "--quality-folds", "4",
+        ]
+    )
+    assert args.only == "teacher,score,apply"
+    assert args.teacher_sample == "1200,600,600"
+    assert args.teacher_budget == pytest.approx(12.5)
+    assert args.quality_folds == 4
+
+
+def test_stage3_teacher_without_api_key_fails_clearly(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from scripts.run_scale_stage import main
+
+    l2, _, _, _, _ = _make_quality_pool(tmp_path)
+    for name in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(SystemExit, match="API key"):
+        main(
+            [
+                "--stage", "3", "--only", "teacher",
+                "--l2-dir", str(l2),
+                "--langs", "python",
+                "--teacher-sample", "2",
+            ]
+        )
+
+
+def test_quality_order_treats_nan_as_lowest() -> None:
+    """NaN 表示"未打分"：必须排在所有已打分文档之后，而不是让排序结果未定义。"""
+    from src.scale.semdedup_faiss import _quality_order
+
+    order = _quality_order(3, np.array([1.0, np.nan, 3.0]))
+    assert order == [2, 0, 1], "应按质量降序，NaN 降级为 0.0 排最后"
+
+
+def test_discover_shard_groups_orders_by_posix_relative_name(tmp_path: Path) -> None:
+    """分组名含目录分隔符时，排序键必须是 POSIX 相对路径。
+
+    用 ``x/part-00000`` 与 ``x0part`` 这一对：POSIX 下 ``/``(47) < ``0``(48)，
+    Windows 下 ``\\``(92) > ``0``(48) —— 若按 `str(path)` 排序，两台机器会给出相反的
+    output_index，进而算出不同的 input_digest（续跑就会错配）。
+    """
+    from src.scale.ray_embed_score import plan_shard_units
+
+    root = tmp_path / "pool"
+    _write_stage1(root / "x" / "part-00000", [_row("p_00001_000000")], per_shard=1)
+    _write_stage1(root / "x0part", [_row("p_00001_000001")], per_shard=1)
+
+    units = plan_shard_units(root)
+    assert [unit.group for unit in units] == ["x/part-00000", "x0part"]
+    assert [unit.output_index for unit in units] == [0, 1]
+
+
+def test_apply_quality_scores_reports_per_language_retention(tmp_path: Path) -> None:
+    """某语言被阈值清空时必须给出 retention_by_lang 与告警，不能只体现在总数上。"""
+    stage1 = tmp_path / "stage1"
+    rows = [
+        _row("p_00001_000000", lang="python"),
+        _row("p_00001_000001", lang="python"),
+        _row("c_00001_000000", lang="cpp"),
+        _row("c_00001_000001", lang="cpp"),
+    ]
+    _write_stage1(stage1, rows, per_shard=2)
+    scores = {
+        "p_00001_000000": 4.5,
+        "p_00001_000001": 4.0,
+        "c_00001_000000": 1.0,
+        "c_00001_000001": 0.5,
+    }
+    summary = apply_quality_scores(
+        stage1,
+        tmp_path / "scored",
+        scores=scores,
+        thresholds={"python": 2.2, "cpp": 2.2},
+        show_progress=False,
+    )
+    assert summary["retention_by_lang"] == {"cpp": 0.0, "python": 1.0}
+    assert summary["rows_on_disk"] == summary["rows_out"] == 2
+    assert any("cpp" in warning for warning in summary["warnings"]), summary["warnings"]

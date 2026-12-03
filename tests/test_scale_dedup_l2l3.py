@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from src.scale.minhash_external import (
@@ -32,10 +35,14 @@ from src.scale.schemas import hash_content
 from src.scale.semdedup_faiss import (
     bruteforce_dedup,
     dedup_cluster,
+    load_embedding_langs,
+    load_embeddings,
     normalise_rows,
+    restrict_to_kept,
     semdedup,
+    write_kept_documents,
 )
-from src.scale.sharded_io import commit_shard, load_done_records
+from src.scale.sharded_io import commit_shard, iter_shard_rows, load_done_records
 
 PY_A = (
     "def compute_alpha(values):\n"
@@ -412,3 +419,242 @@ def test_semdedup_can_collect_kept_ids_and_clusters() -> None:
     assert len(result.kept_ids) == result.rows_kept == 3
     assert set(result.cluster_of) == set(result.kept_ids)
     assert result.summary()["kept_ids_collected"] == 3
+
+
+# --------------------------------------------------------------------------- #
+# L3 保留集出口（--l3-kept-out）
+# --------------------------------------------------------------------------- #
+def test_write_kept_documents_writes_jsonl_and_summary(tmp_path: Path) -> None:
+    target = tmp_path / "l3" / "python" / "kept_ids.jsonl"
+    write_kept_documents(
+        target,
+        kept_ids=["p_00001_000000", "p_00001_000007"],
+        cluster_of={"p_00001_000000": 3, "p_00001_000007": 9},
+        lang_of={"p_00001_000000": "python", "p_00001_000007": "python"},
+        summary={"rows_in": 10, "rows_kept": 2},
+    )
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line) for line in lines] == [
+        {"doc_id": "p_00001_000000", "lang": "python", "cluster_id": 3},
+        {"doc_id": "p_00001_000007", "lang": "python", "cluster_id": 9},
+    ]
+    sidecar = target.with_suffix(".summary.json")
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["rows_kept"] == 2
+    assert not (tmp_path / "l3" / "python" / "kept_ids.jsonl.tmp").exists()
+
+
+def test_write_kept_documents_overwrites_previous_run(tmp_path: Path) -> None:
+    target = tmp_path / "kept_ids.jsonl"
+    write_kept_documents(
+        target, kept_ids=["a"], cluster_of={"a": 0}, lang_of={"a": "python"}
+    )
+    write_kept_documents(
+        target, kept_ids=["b", "c"], cluster_of={"b": 1, "c": 2}, lang_of={}
+    )
+    lines = target.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["doc_id"] for line in lines] == ["b", "c"]
+
+
+def test_write_kept_documents_rejects_unknown_cluster(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="不在 cluster_of"):
+        write_kept_documents(
+            tmp_path / "kept_ids.jsonl",
+            kept_ids=["a"],
+            cluster_of={},
+            lang_of={"a": "python"},
+        )
+
+
+def test_load_embedding_langs_reads_only_id_and_lang(tmp_path: Path) -> None:
+    # 刻意只写两列：如果实现偷偷读 embedding，这个测试会直接报 KeyError。
+    emb = tmp_path / "emb"
+    emb.mkdir()
+    pq.write_table(
+        pa.table(
+            {
+                "doc_id": ["p_00001_000000", "j_00001_000000"],
+                "lang": ["python", "javascript"],
+            }
+        ),
+        emb / "shard_00000.parquet",
+    )
+    assert load_embedding_langs(emb) == {
+        "p_00001_000000": "python",
+        "j_00001_000000": "javascript",
+    }
+    assert load_embedding_langs(emb, lang="python") == {"p_00001_000000": "python"}
+
+
+def test_load_embedding_langs_rejects_empty_dir(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="没有"):
+        load_embedding_langs(tmp_path)
+
+
+def test_resolve_l3_kept_path_treats_suffixless_path_as_directory(
+    tmp_path: Path,
+) -> None:
+    from scripts.run_scale_stage import _resolve_l3_kept_path
+
+    assert _resolve_l3_kept_path(tmp_path / "l3" / "python") == (
+        tmp_path / "l3" / "python" / "kept_ids.jsonl"
+    )
+    explicit = tmp_path / "kept_ids.jsonl"
+    assert _resolve_l3_kept_path(explicit) == explicit
+
+
+def test_parser_accepts_l3_kept_out(tmp_path: Path) -> None:
+    from scripts.run_scale_stage import build_parser
+
+    args = build_parser().parse_args(
+        ["--stage", "2", "--only", "l3", "--l3-kept-out", str(tmp_path / "kept")]
+    )
+    assert args.l3_kept_out == tmp_path / "kept"
+
+
+def test_semdedup_kept_ids_roundtrip_to_jsonl(tmp_path: Path) -> None:
+    pytest.importorskip("faiss")
+    rng = np.random.default_rng(11)
+    base = rng.normal(size=(2, 8)).astype(np.float32)
+    vectors = np.vstack([b + rng.normal(scale=0.001, size=8) for b in base for _ in range(3)])
+    doc_ids = [f"d{i:02d}" for i in range(vectors.shape[0])]
+    result = semdedup(vectors, doc_ids, clusters=2, threshold=0.95, collect_ids=True)
+
+    target = tmp_path / "l3" / "python" / "kept_ids.jsonl"
+    write_kept_documents(
+        target,
+        kept_ids=result.kept_ids,
+        cluster_of=result.cluster_of,
+        lang_of={doc_id: "python" for doc_id in result.kept_ids},
+        summary=result.summary(),
+    )
+    rows = [json.loads(line) for line in target.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == result.rows_kept == 2
+    assert {row["doc_id"] for row in rows} == set(result.kept_ids)
+    assert all(isinstance(row["cluster_id"], int) for row in rows)
+    assert all(row["lang"] == "python" for row in rows)
+    assert result.summary()["kept_ids_collected"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# 3B → 3C 交接：质量分/淘汰集过滤，以及 load_embeddings 的 Arrow 读取
+# --------------------------------------------------------------------------- #
+def _code_record(doc_id: str, *, lang: str = "python", content: str | None = None) -> dict:
+    body = content if content is not None else f"def f_{doc_id}():\n    return 1\n"
+    return {
+        "doc_id": doc_id,
+        "lang": lang,
+        "content": body,
+        "repo_name": "owner/repo",
+        "repo_path": "src/mod.py",
+        "license": "mit",
+        "size_bytes": len(body.encode("utf-8")),
+        "content_sha256": hash_content(body),
+        "ast_metrics_json": "{}",
+        "quality_score": float("nan"),
+        "cluster_id": None,
+    }
+
+
+def _write_nested(root: Path, groups: dict[str, list[dict]], *, per_shard: int = 2) -> None:
+    from src.scale.schemas import CODE_FILE_RECORD_ARROW_SCHEMA
+
+    for group, rows in groups.items():
+        directory = root / group
+        for offset in range(0, len(rows), per_shard):
+            commit_shard(
+                directory,
+                offset // per_shard,
+                rows[offset : offset + per_shard],
+                schema=CODE_FILE_RECORD_ARROW_SCHEMA,
+            )
+
+
+def test_load_embeddings_preserves_order_and_filters_language(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import EMBEDDING_ARROW_SCHEMA
+
+    emb = tmp_path / "emb"
+    rng = np.random.default_rng(0)
+    vectors = rng.standard_normal((5, 8)).astype(np.float16)
+    rows = [
+        {
+            "doc_id": f"d{index}",
+            "lang": "python" if index % 2 == 0 else "cpp",
+            "embedding": vectors[index].tolist(),
+            "quality_score": float(index) if index < 3 else float("nan"),
+        }
+        for index in range(5)
+    ]
+    commit_shard(emb, 0, rows[:3], schema=EMBEDDING_ARROW_SCHEMA)
+    commit_shard(emb, 1, rows[3:], schema=EMBEDDING_ARROW_SCHEMA)
+
+    doc_ids, matrix, quality = load_embeddings(emb)
+    assert doc_ids == ["d0", "d1", "d2", "d3", "d4"]
+    assert matrix.shape == (5, 8)
+    np.testing.assert_allclose(matrix, vectors.astype(np.float32), rtol=0, atol=1e-3)
+    assert quality == {"d0": 0.0, "d1": 1.0, "d2": 2.0}
+
+    py_ids, py_matrix, _ = load_embeddings(emb, lang="python")
+    assert py_ids == ["d0", "d2", "d4"]
+    assert py_matrix.shape == (3, 8)
+
+
+def test_load_embeddings_empty_dir_returns_empty() -> None:
+    doc_ids, matrix, quality = load_embeddings(Path("does-not-exist"))
+    assert doc_ids == [] and quality == {}
+    assert matrix.shape == (0, 0)
+
+
+def test_restrict_to_kept_filters_and_drops_nan_quality() -> None:
+    vectors = np.arange(12, dtype=np.float32).reshape(3, 4)
+    doc_ids = ["a", "b", "c"]
+    selected, matrix, quality = restrict_to_kept(
+        doc_ids, vectors, {"a": 4.0, "c": float("nan")}
+    )
+    assert selected == ["a", "c"]
+    assert matrix.shape == (2, 4)
+    np.testing.assert_allclose(matrix, vectors[[0, 2]])
+    # NaN（未打分但被 3B 保留）不能进 quality：semdedup 会把它当 0 分排到最低优先级，
+    # 而 0 分与"未知"在簇内代表样本选择上是两种语义，必须区分。
+    assert quality == {"a": 4.0}
+
+
+def test_restrict_to_kept_handles_empty_intersection() -> None:
+    vectors = np.zeros((3, 4), dtype=np.float32)
+    selected, matrix, quality = restrict_to_kept(["a", "b", "c"], vectors, {"zzz": 1.0})
+    assert selected == [] and quality == {}
+    assert matrix.shape == (0, 4)
+
+
+def test_load_embeddings_rejects_inconsistent_dimension(tmp_path: Path) -> None:
+    from src.scale.ray_embed_score import EMBEDDING_ARROW_SCHEMA
+
+    emb = tmp_path / "emb"
+    rows = [
+        {
+            "doc_id": "a",
+            "lang": "python",
+            "embedding": [0.1] * 8,
+            "quality_score": float("nan"),
+        },
+        {
+            "doc_id": "b",
+            "lang": "python",
+            "embedding": [0.1] * 4,
+            "quality_score": float("nan"),
+        },
+    ]
+    commit_shard(emb, 0, rows, schema=EMBEDDING_ARROW_SCHEMA)
+    with pytest.raises(ValueError, match="多种向量长度|维度"):
+        load_embeddings(emb)
+
+
+def test_iter_shard_rows_returns_nothing_on_m2_nested_layout(tmp_path: Path) -> None:
+    """记录这个陷阱：顶层没有 `.done`，`iter_shard_rows` 对 l2/ 会返回空。
+
+    这正是 `stream_teacher_sample` 存在的理由（它走 `plan_shard_units`）。
+    """
+    stage1 = tmp_path / "l2"
+    _write_nested(
+        stage1, {"python/part-00000": [_code_record("p_00001_000000")]}, per_shard=1
+    )
+    assert list(iter_shard_rows(stage1)) == []

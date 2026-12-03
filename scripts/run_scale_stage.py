@@ -1,7 +1,7 @@
-"""Stage 0 / Stage 1 驱动：摄入分片 + 流式清洗（V2 大规模引擎 M1）。
+"""V2 大规模数据引擎的分阶段驱动：Stage 0/1 摄入与清洗、Stage 2 去重、Stage 3 向量与质量。
 
-这是 M1 的最小可用入口，用于云端验收（5 万条烟雾、`kill -9` 续跑）。完整的
-`run_scale_pipeline.py` 属于 M4，本脚本刻意只覆盖 Stage 0/1。
+这是云端验收用的最小可用入口（烟雾、`kill -9` 续跑）。完整的
+`run_scale_pipeline.py` 属于 M4；本脚本刻意只覆盖到 Stage 3 为止。
 
 典型用法::
 
@@ -17,8 +17,15 @@
     # kill -9 之后续跑（默认就带 --resume）
     python scripts/run_scale_stage.py --stage 1 --tasks 16 --workers 16
 
-    # Stage 3A：为 L3 与质量分类器算 embedding（CPU 即可，1:1 对应 Stage 1 分片）
-    python scripts/run_scale_stage.py --stage 3 --langs python --embed-device cuda
+    # Stage 3A：为 L3 与质量分类器算 embedding（输入是 M2 的 L2 幸存池，按语言建目录）
+    python scripts/run_scale_stage.py --stage 3 --langs python \
+      --stage1-dir data/scale/dedup/l2/python --emb-dir data/scale/dedup/emb/python \
+      --embed-device cuda
+
+    # Stage 3B：教师抽样打分 → OOF 蒸馏与全量打分 → 阈值回写（按依赖顺序执行）
+    python scripts/run_scale_stage.py --stage 3 --only teacher --teacher-budget 25
+    python scripts/run_scale_stage.py --stage 3 --only score
+    python scripts/run_scale_stage.py --stage 3 --only apply
 
 退出码：``0`` 成功；``2`` 预检阻断；``3`` 漏斗不守恒或缺少 rank（数据不完整，
 绝不允许当作成功往报告里写数字）。
@@ -62,30 +69,41 @@ from src.scale.minhash_external import (
     MinhashConfig,
     dedup_minhash,
 )
-from src.scale.ray_embed_score import (
-    DEFAULT_BATCH_SIZE as DEFAULT_EMBED_BATCH_SIZE,
-)
-from src.scale.ray_embed_score import (
-    DEFAULT_MAX_CHARS as DEFAULT_EMBED_MAX_CHARS,
-)
-from src.scale.ray_embed_score import (
-    DEFAULT_MODEL_NAME as DEFAULT_EMBED_MODEL,
-)
+from src.scale.ray_embed_score import DEFAULT_BATCH_SIZE as DEFAULT_EMBED_BATCH_SIZE
+from src.scale.ray_embed_score import DEFAULT_MAX_CHARS as DEFAULT_EMBED_MAX_CHARS
+from src.scale.ray_embed_score import DEFAULT_MODEL_NAME as DEFAULT_EMBED_MODEL
 from src.scale.ray_embed_score import (
     SentenceTransformerEncoder,
+    apply_quality_scores,
+    calibrate_language_thresholds,
+    double_score_agreement,
+    load_quality_scores,
+    load_scored_quality,
+    load_teacher_scores,
+    plan_shard_units,
     run_local_embed,
     run_ray_embed,
+    save_quality_scores,
+    score_pool,
+    score_teacher_pool,
+    stream_teacher_sample,
+    summarise_scores,
+    train_quality_model_from_pool,
 )
 from src.scale.schemas import StageInput
 from src.scale.semdedup_faiss import (
     DEFAULT_CLUSTERS,
     DEFAULT_THRESHOLD,
+    load_embedding_langs,
     load_embeddings,
+    restrict_to_kept,
     semdedup,
+    write_kept_documents,
 )
 from src.scale.sharded_io import (
     SHARD_TARGET_BYTES,
     SHARD_TARGET_ROWS,
+    atomic_write_text,
     build_stage_manifest,
     count_shard_rows,
     load_done_records,
@@ -152,8 +170,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--only",
-        default="l1,l2",
-        help="Stage 2 只跑这些步骤（逗号分隔：l1,l2,l3）；l3 需要 --l3-emb-dir",
+        default=None,
+        help=(
+            "只跑这些步骤。Stage 2：l1,l2,l3（l3 需 --l3-emb-dir）；"
+            "Stage 3：embed,teacher,score,apply。缺省 Stage2=l1,l2、Stage3=embed"
+        ),
     )
     parser.add_argument(
         "--repo-max-files",
@@ -218,13 +239,32 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="L3 输入：embedding 分片目录（doc_id/lang/embedding[/quality_score]）",
     )
+    parser.add_argument(
+        "--l3-quality-dir",
+        type=Path,
+        help=(
+            "3B 的 scored/ 目录：L3 只在该目录保留的 doc_id 上聚类，并把 quality_score "
+            "注入去重（优先保留高分文档）。不传则沿用 embedding 里的 NaN 质量分"
+        ),
+    )
+    parser.add_argument(
+        "--l3-kept-out",
+        type=Path,
+        help=(
+            "L3 保留集出口：写 kept_ids.jsonl（doc_id/lang/cluster_id）与 summary sidecar。"
+            "给目录或无后缀路径则自动拼 kept_ids.jsonl；不给该参数则只出计数"
+        ),
+    )
     parser.add_argument("--semdedup-clusters", type=int, default=DEFAULT_CLUSTERS)
     parser.add_argument("--semdedup-threshold", type=float, default=DEFAULT_THRESHOLD)
     # ---- Stage 3（嵌入，供 L3 与质量分类器使用）----
     parser.add_argument(
         "--emb-dir",
         type=Path,
-        help="Stage 3A 输出目录；缺省 <dedup-dir>/emb，1:1 对应 Stage 1 分片索引",
+        help=(
+            "Stage 3A 输出目录；缺省 <dedup-dir>/emb。输入可以是扁平目录、"
+            "datatrove part 目录或语言目录，输出一律扁平 + 全局连续索引"
+        ),
     )
     parser.add_argument(
         "--embed-model", default=DEFAULT_EMBED_MODEL, help="嵌入模型（与 V1 同源才可回归对比）"
@@ -248,6 +288,79 @@ def build_parser() -> argparse.ArgumentParser:
         "--embed-limit-rows",
         type=int,
         help="Stage 3 冒烟：只编码前 N 条（自动关闭续跑，避免残缺分片被当成完成）",
+    )
+    # ---- Stage 3B（教师打分 / OOF 蒸馏 / 质量回写）----
+    parser.add_argument(
+        "--l2-dir",
+        type=Path,
+        help="3B 的语料根目录；缺省 <dedup-dir>/l2（其下按语言分子目录）",
+    )
+    parser.add_argument(
+        "--scored-dir",
+        type=Path,
+        help="3B apply 的输出根目录；缺省 <dedup-dir>/scored（其下按语言分子目录）",
+    )
+    parser.add_argument(
+        "--teacher-scores",
+        type=Path,
+        help="教师打分 JSONL；缺省 <dedup-dir>/teacher/scores.jsonl（teacher 写、score 读）",
+    )
+    parser.add_argument(
+        "--teacher-model",
+        default=None,
+        help="教师模型；缺省取 LLM_API_MODEL 或 deepseek-chat",
+    )
+    parser.add_argument(
+        "--teacher-double-model",
+        default=None,
+        help="D5 双打分的第二个模型（建议换家族）；给了才会做 100 条 κ 抽检",
+    )
+    parser.add_argument(
+        "--teacher-sample",
+        default=None,
+        help="每语言抽样数，逗号分隔、与 --langs 对齐（缺省 1200,600,600）",
+    )
+    parser.add_argument(
+        "--teacher-budget", type=float, default=25.0, help="教师打分预算上限（RMB，熔断）"
+    )
+    parser.add_argument("--teacher-concurrency", type=int, default=8)
+    parser.add_argument(
+        "--teacher-double", type=int, default=100, help="双打分抽检条数（D5）"
+    )
+    parser.add_argument(
+        "--quality-scores-out",
+        type=Path,
+        help="3B score 的分数文件；缺省 <dedup-dir>/quality_scores.json",
+    )
+    parser.add_argument(
+        "--quality-oof-out",
+        type=Path,
+        help="3B OOF 报告；缺省 <dedup-dir>/quality_oof.json",
+    )
+    parser.add_argument("--quality-folds", type=int, default=5)
+    parser.add_argument(
+        "--quality-bottom-quantile",
+        type=float,
+        default=0.25,
+        help="按语言淘汰底部该分位（apply 时生效）",
+    )
+    parser.add_argument(
+        "--quality-floor",
+        type=float,
+        default=2.2,
+        help="分语言阈值的硬底线（注意：它会**抬高**门槛，分数整体偏低的语言可能被清空）",
+    )
+    parser.add_argument(
+        "--quality-min-retention",
+        type=float,
+        default=0.5,
+        help="某语言留存率低于该值时告警（0.5 = 50%%）；仅告警不改变行为",
+    )
+    parser.add_argument(
+        "--quality-high-score",
+        type=float,
+        default=4.0,
+        help="F1 的「高质」正类阈值（固定值，保证分语言可比）",
     )
     parser.add_argument("--stage1-dir", type=Path, default=Path("data/scale/stage1"))
     parser.add_argument(
@@ -316,7 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="预检有阻断项时仍然执行（不建议）",
+        help="预检有阻断项时仍然执行（不建议）；Stage 3 --only score 时强制重算分数",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印计划，不执行")
     return parser
@@ -579,14 +692,97 @@ def run_stage1(args: argparse.Namespace) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 # 输出
 # --------------------------------------------------------------------------- #
-def _parse_only(raw: str) -> list[str]:
-    """Parse ``--only`` into an ordered, validated step list."""
+def _parse_only(raw: str | None) -> list[str]:
+    """Parse Stage 2's ``--only`` into an ordered, validated step list."""
     allowed = ("l1", "l2", "l3")
+    if raw is None:
+        return ["l1", "l2"]
     steps = [item.strip().lower() for item in raw.split(",") if item.strip()]
     unknown = [step for step in steps if step not in allowed]
     if unknown:
         raise SystemExit(f"--only 里有未知步骤 {unknown}，可选 {list(allowed)}")
     return steps
+
+
+#: Stage 3 允许的子步骤（按依赖顺序排列）。
+STAGE3_STEPS = ("embed", "teacher", "score", "apply")
+
+
+def _parse_stage3_only(raw: str | None) -> list[str]:
+    """Parse Stage 3's ``--only``; default is embedding only (backwards compatible)."""
+    if raw is None:
+        return ["embed"]
+    allowed = set(STAGE3_STEPS)
+    steps = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    unknown = [step for step in steps if step not in allowed]
+    if unknown:
+        raise SystemExit(f"--only 里有未知的 Stage 3 步骤 {unknown}，可选 {list(STAGE3_STEPS)}")
+    if not steps:
+        raise SystemExit("--only 不能为空")
+    return steps
+
+
+def _parse_teacher_sample(raw: str | None, langs: list[str]) -> dict[str, int]:
+    """Resolve ``--teacher-sample`` (e.g. ``1200,600,600``) to a per-language quota."""
+    defaults = {"python": 1200, "javascript": 600, "cpp": 600}
+    if raw is None:
+        return {lang: defaults.get(lang, 600) for lang in langs}
+    counts = [int(item.strip()) for item in raw.split(",") if item.strip()]
+    if len(counts) != len(langs):
+        raise SystemExit(
+            f"--teacher-sample 给了 {len(counts)} 个数，但 --langs 有 {len(langs)} 种语言"
+        )
+    if any(count < 0 for count in counts):
+        raise SystemExit("--teacher-sample 不能为负数")
+    return dict(zip(langs, counts, strict=True))
+
+
+def _teacher_scores_path(args: argparse.Namespace) -> Path:
+    """Default teacher JSONL: ``<dedup-dir>/teacher/scores.jsonl``."""
+    return Path(args.teacher_scores) if args.teacher_scores else Path(args.dedup_dir) / "teacher" / "scores.jsonl"
+
+
+def _quality_scores_path(args: argparse.Namespace) -> Path:
+    return (
+        Path(args.quality_scores_out)
+        if args.quality_scores_out
+        else Path(args.dedup_dir) / "quality_scores.json"
+    )
+
+
+def _quality_oof_path(args: argparse.Namespace) -> Path:
+    return (
+        Path(args.quality_oof_out)
+        if args.quality_oof_out
+        else Path(args.dedup_dir) / "quality_oof.json"
+    )
+
+
+def _l2_root(args: argparse.Namespace) -> Path:
+    return Path(args.l2_dir) if args.l2_dir else Path(args.dedup_dir) / "l2"
+
+
+def _emb_root(args: argparse.Namespace) -> Path:
+    return Path(args.emb_dir) if args.emb_dir else Path(args.dedup_dir) / "emb"
+
+
+def _scored_root(args: argparse.Namespace) -> Path:
+    return Path(args.scored_dir) if args.scored_dir else Path(args.dedup_dir) / "scored"
+
+
+def _resolve_l3_kept_path(path: Path | None) -> Path:
+    """Resolve ``--l3-kept-out``: a directory (or suffix-less path) gets ``kept_ids.jsonl``.
+
+    这样调用方既可以写 ``--l3-kept-out data/scale/dedup/l3/python``（按语言分目录，推荐），
+    也可以精确指定 ``.../kept_ids.jsonl``。后缀是唯一的判据：目录路径不带扩展名，
+    而 ``.jsonl`` 一眼就能看出是文件，不需要额外开关。
+    """
+    if path is None:  # pragma: no cover - 调用方已保证非空
+        raise ValueError("l3_kept_out 不能为空")
+    path = Path(path)
+    if path.is_dir() or path.suffix == "":
+        return path / "kept_ids.jsonl"
+    return path
 
 
 def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
@@ -681,16 +877,50 @@ def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
             raise SystemExit("--only 含 l3 时必须提供 --l3-emb-dir")
         print(f"[stage2] L3 SemDeDup ← {args.l3_emb_dir}")
         doc_ids, vectors, quality = load_embeddings(args.l3_emb_dir)
+        if args.l3_quality_dir is not None:
+            # 3A 写的向量质量分是 NaN、且包含 3B 已淘汰的文档。不接这一步，L3 会在
+            # 未裁剪的池子上聚类，并按原始行序而不是质量分选择簇内代表样本。
+            scored = load_scored_quality(args.l3_quality_dir)
+            before = len(doc_ids)
+            doc_ids, vectors, quality = restrict_to_kept(doc_ids, vectors, scored)
+            print(
+                f"[stage2] L3 按 3B 质量分过滤 ← {args.l3_quality_dir}："
+                f"{before} → {len(doc_ids)}（淘汰 {before - len(doc_ids)}，"
+                f"其中 {len(quality)} 条带质量分）"
+            )
         if vectors.shape[0] == 0:
-            raise SystemExit(f"{args.l3_emb_dir} 下没有可用 embedding")
+            raise SystemExit(
+                f"{args.l3_emb_dir} 下没有可用 embedding"
+                + (
+                    "（或与 --l3-quality-dir 的保留集没有交集：检查是否跑了同一语言）"
+                    if args.l3_quality_dir is not None
+                    else ""
+                )
+            )
+        # 只有要写保留集时才收集 doc_id / 簇号：2.24 M 条的字符串列表 + dict 约 200 MB，
+        # 不写出口时没有理由付这份内存。
+        collect_ids = args.l3_kept_out is not None
         l3 = semdedup(
             vectors,
             doc_ids,
             clusters=args.semdedup_clusters,
             threshold=args.semdedup_threshold,
             quality=quality or None,
+            collect_ids=collect_ids,
         )
         summary["l3"] = l3.summary()
+        if collect_ids:
+            target = _resolve_l3_kept_path(args.l3_kept_out)
+            lang_of = load_embedding_langs(Path(args.l3_emb_dir))
+            write_kept_documents(
+                target,
+                kept_ids=l3.kept_ids,
+                cluster_of=l3.cluster_of,
+                lang_of=lang_of,
+                summary=l3.summary(),
+            )
+            summary["l3"]["kept_out"] = str(target)
+            print(f"[stage2] L3 kept → {target}（{len(l3.kept_ids)} 条）")
         print(_format_summary({"stage": "stage2_l3", **l3.summary()}))
 
     summary["elapsed_sec"] = round(time.perf_counter() - started, 3)
@@ -716,13 +946,14 @@ def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
     return summary
 
 
-def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
-    """Stage 3A：把 Stage 1 分片编码成 embedding 分片（供 L3 与 3B 打分）。
+def _run_stage3_embed(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """Stage 3A：把 L2 幸存分片编码成 embedding 分片（供 L3 与 3B 打分）。
 
     为什么它排在 M2 之前也不返工：L3 的输入就是这份向量，``semdedup_faiss`` 早就按
     ``emb 目录 + *.parquet`` 定好了接口，所以 3A 只是把 L3 缺的那一环补上。
-    本地路径产出与 Stage 1 **同索引**的分片，断点续跑只看 ``.done``；Ray 路径会重分区，
-    不能直接接 3B 的逐分片 join（``score_shards`` 会明确报错）。
+    输入按 M2 的真实布局读取（``l2/<lang>/part-XXXXX/``），输出扁平且全局连续索引，
+    并把 1:1 映射写进 ``embed_manifest.json``；续跑时校验输入指纹与编码配置。
+    Ray 路径会重分区，不能直接接 3B 的逐分片 join（``score_shards`` 会明确报错）。
     """
     stage1_dir = Path(args.stage1_dir)
     emb_dir = Path(args.emb_dir) if args.emb_dir is not None else Path(args.dedup_dir) / "emb"
@@ -733,9 +964,14 @@ def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
         print("[stage3] --embed-limit-rows 已给出，自动关闭续跑（冒烟语义）")
         resume = False
     # 先确认输入存在再加载模型：sentence-transformers 首次会下 ~130 MB 权重，
-    # 为一条「目录是空的」错误付这个代价毫无必要。
-    if not load_done_records(stage1_dir, verify=False):
-        raise SystemExit(f"{stage1_dir} 下没有已提交分片；先跑 --stage 1 产出 Stage 1")
+    # 为一条「目录是空的」错误付这个代价毫无必要。注意 L2 的产物是
+    # l2/<lang>/part-XXXXX/ 嵌套结构，不能用顶层 .done 判断。
+    units = plan_shard_units(stage1_dir)
+    if not units:
+        raise SystemExit(
+            f"{stage1_dir} 下没有已提交分片；Stage 3A 的输入是 M2 的 L2 幸存池，"
+            "例如 --stage1-dir data/scale/dedup/l2/python（或其上层 l2/）"
+        )
 
     if args.embed_ray:
         summary = run_ray_embed(
@@ -745,6 +981,7 @@ def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
             batch_size=args.embed_batch_size,
             max_chars=args.embed_max_chars,
             actors=args.embed_actors,
+            languages=langs,
             resume=resume,
             limit_rows=limit_rows,
         )
@@ -765,7 +1002,190 @@ def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
             limit_rows=limit_rows,
         )
     print(_format_summary(summary))
-    print(f"[stage3] 下一步：--stage 2 --only l3 --l3-emb-dir {emb_dir}")
+    print("[stage3:embed] 下一步：--stage 3 --only score")
+    return summary
+
+
+def _teacher_backend(model: str) -> Any:
+    """Build an OpenAI-compatible backend from env (same variables as V1 scripts)."""
+    import os
+
+    from src.common.async_llm import OpenAICompatibleBackend
+
+    api_key = (
+        os.getenv("LLM_API_KEY")
+        or os.getenv("DEEPSEEK_API_KEY")
+        or os.getenv("OPENAI_API_KEY", "")
+    )
+    if not api_key:
+        raise SystemExit(
+            "teacher 需要 API key：设置 LLM_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY"
+        )
+    base_url = (
+        os.getenv("LLM_API_BASE_URL")
+        or os.getenv("OPENAI_BASE_URL")
+        or "https://api.deepseek.com"
+    )
+    return OpenAICompatibleBackend(api_key=api_key, base_url=base_url, model=model)
+
+
+def _run_teacher_scoring(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """3B 抽样 + 教师打分（按 doc_id 断点续跑）+ 可选 D5 双打分。
+
+    抽样走 `stream_teacher_sample`（两遍流式）：M2 的 `l2/<lang>/part-XXXXX` 嵌套布局
+    下 `iter_shard_rows` 会返回空，而一次读 224 万条正文再抽 2,400 条会白吃 3.8 GB。
+    """
+    import os
+
+    sample = _parse_teacher_sample(args.teacher_sample, langs)
+    l2_root = _l2_root(args)
+    rows = stream_teacher_sample(l2_root, per_lang=sample)
+    if not rows:
+        raise SystemExit(f"{l2_root} 下没有可抽样的分片（先跑 --stage 2 --only l2）")
+    path = _teacher_scores_path(args)
+    model = args.teacher_model or os.getenv("LLM_API_MODEL") or "deepseek-chat"
+    print(f"[stage3:teacher] 抽样 {len(rows)} 条 {sample} ← {l2_root}（模型 {model}）")
+    stats = score_teacher_pool(
+        rows,
+        backend=_teacher_backend(model),
+        output_path=path,
+        concurrency=args.teacher_concurrency,
+        max_budget_rmb=args.teacher_budget,
+        show_progress=True,
+    )
+    stats.update({"model": model, "scores_path": str(path)})
+
+    if args.teacher_double_model:
+        double_path = path.with_name(path.stem + "_double.jsonl")
+        subset = rows[: max(1, args.teacher_double)]
+        print(
+            f"[stage3:teacher] D5 双打分 {len(subset)} 条（{args.teacher_double_model}）"
+        )
+        score_teacher_pool(
+            subset,
+            backend=_teacher_backend(args.teacher_double_model),
+            output_path=double_path,
+            concurrency=args.teacher_concurrency,
+            max_budget_rmb=args.teacher_budget,
+            show_progress=True,
+        )
+        stats["double_model"] = args.teacher_double_model
+        stats["double_score"] = double_score_agreement(
+            load_teacher_scores(path), load_teacher_scores(double_path)
+        )
+    print(_format_summary({"stage": "stage3_teacher", **stats}))
+    if stats.get("double_score"):
+        print(f"  double_score   = {json.dumps(stats['double_score'], ensure_ascii=False)}")
+    return stats
+
+
+def _run_quality_score(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """3B OOF 蒸馏 + 全量打分 → ``quality_scores.json`` + ``quality_oof.json``。"""
+    labels = load_teacher_scores(_teacher_scores_path(args))
+    if not labels:
+        raise SystemExit(
+            f"{_teacher_scores_path(args)} 里没有可解析的分数；先跑 --only teacher"
+        )
+    scores_path = _quality_scores_path(args)
+    if scores_path.is_file() and not args.force:
+        print(f"[stage3:score] {scores_path} 已存在（--force 可重算），跳过打分")
+        return {"skipped": True, "scores_path": str(scores_path)}
+
+    corpus_root = _l2_root(args)
+    emb_root = _emb_root(args)
+    result = train_quality_model_from_pool(
+        corpus_root,
+        emb_root,
+        labels,
+        langs=langs,
+        folds=args.quality_folds,
+        high_score=args.quality_high_score,
+    )
+    oof_path = _quality_oof_path(args)
+    atomic_write_text(
+        oof_path,
+        json.dumps(result.summary(), ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+    )
+    print(f"[stage3:score] OOF → {oof_path}（{result.summary()['n_labelled']} 条标签）")
+
+    scores = score_pool(corpus_root, emb_root, result.model, langs=langs)
+    if not scores.scores:
+        raise SystemExit(
+            f"没有可打分的文档：检查 {emb_root}/<lang>/ 与 {corpus_root}/<lang>/ 是否存在"
+        )
+    save_quality_scores(scores_path, scores)
+    summary = {
+        "stage": "stage3b_score",
+        "scores_path": str(scores_path),
+        "oof_path": str(oof_path),
+        "n_scored": len(scores.scores),
+        "n_labelled": sum(result.labelled_by_lang.values()),
+        "labelled_by_lang": result.labelled_by_lang,
+        "per_lang_oof": result.oof.per_lang,
+        "score_quantiles": summarise_scores(scores.by_lang),
+    }
+    print(_format_summary(summary))
+    return summary
+
+
+def _run_quality_apply(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """3B 阈值校准 + 逐语言回写 ``scored/<lang>/``（供 L3 的 --l3-quality-dir 消费）。"""
+    scores = load_quality_scores(_quality_scores_path(args))
+    thresholds = calibrate_language_thresholds(
+        scores.by_lang,
+        bottom_quantile=args.quality_bottom_quantile,
+        floor=args.quality_floor,
+    )
+    out_root = _scored_root(args)
+    summary: dict[str, Any] = {
+        "stage": "stage3b_apply",
+        "thresholds": thresholds,
+        "scored_root": str(out_root),
+        "by_lang": {},
+    }
+    for lang in langs:
+        corpus = _l2_root(args) / lang
+        if not corpus.is_dir():
+            print(f"[stage3:apply] 跳过 {lang}：{corpus} 不存在")
+            continue
+        summary["by_lang"][lang] = apply_quality_scores(
+            corpus,
+            out_root / lang,
+            scores=scores.scores,
+            thresholds=thresholds,
+            show_progress=True,
+            min_retention=args.quality_min_retention,
+        )
+    print(_format_summary(summary))
+    print(f"  thresholds      = {json.dumps(thresholds, ensure_ascii=False)}")
+    for lang, block in summary["by_lang"].items():
+        if block.get("retention_by_lang"):
+            print(
+                f"  retention[{lang}] = "
+                + json.dumps(block["retention_by_lang"], ensure_ascii=False)
+            )
+        for warning in block.get("warnings", []):
+            print(f"  WARNING: {warning}")
+    print(f"[stage3:apply] 下一步：--stage 2 --only l3 --l3-quality-dir {out_root}/<lang>")
+    return summary
+
+
+def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """Stage 3 编排：embed → teacher → score → apply（按 ``--only`` 选步）。
+
+    顺序由依赖决定，不按 ``--only`` 的书写顺序：没有向量就不能打分，没有标签就不能蒸馏，
+    没有分数就不能回写。
+    """
+    steps = _parse_stage3_only(args.only)
+    summary: dict[str, Any] = {"steps": steps, "langs": langs}
+    if "embed" in steps:
+        summary["embed"] = _run_stage3_embed(args, langs)
+    if "teacher" in steps:
+        summary["teacher"] = _run_teacher_scoring(args, langs)
+    if "score" in steps:
+        summary["score"] = _run_quality_score(args, langs)
+    if "apply" in steps:
+        summary["apply"] = _run_quality_apply(args, langs)
     return summary
 
 
@@ -790,6 +1210,7 @@ def _format_summary(summary: dict[str, Any]) -> str:
         "shards_skipped",
         "shards_failed",
         "parts",
+        "rows_on_disk",
         "output_rows",
         "conserved",
     ):
