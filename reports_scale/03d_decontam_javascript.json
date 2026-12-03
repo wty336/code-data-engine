@@ -1,0 +1,203 @@
+{
+  "stage": "stage3d_decontam",
+  "documents": 742939,
+  "removed": 479,
+  "retention": 0.999355,
+  "removal_rate": 0.000645,
+  "ngram_hits": 446,
+  "semantic_hits": 33,
+  "by_lang": {
+    "javascript": 742939
+  },
+  "removed_by_lang": {
+    "javascript": 479
+  },
+  "removed_by_source": {
+    "humaneval_js": 454,
+    "mbpp_js": 25
+  },
+  "threshold_table": {
+    "0.80": 505,
+    "0.85": 33,
+    "0.90": 1
+  },
+  "problems": 558,
+  "missing_vectors": 0,
+  "samples": [
+    {
+      "doc_id": "javascript_00018_002322",
+      "problem_id": "mbpp_80_tetrahedral_number",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.943799,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00005_043246",
+      "problem_id": "HumanEval_124_valid_date",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.894683,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00004_033261",
+      "problem_id": "mbpp_559_max_sub_array_sum",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.891984,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00001_027008",
+      "problem_id": "mbpp_606_radian_degree",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.879297,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00000_046564",
+      "problem_id": "mbpp_798__sum",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.878855,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00008_007453",
+      "problem_id": "mbpp_559_max_sub_array_sum",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.876973,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00005_004857",
+      "problem_id": "HumanEval_105_by_length",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.875862,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00016_017538",
+      "problem_id": "mbpp_458_rectangle_area",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.875302,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00004_047614",
+      "problem_id": "mbpp_606_radian_degree",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.87516,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00013_025978",
+      "problem_id": "HumanEval_13_greatest_common_divisor",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.874235,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00019_018856",
+      "problem_id": "HumanEval_124_valid_date",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.873504,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00001_027253",
+      "problem_id": "HumanEval_34_unique",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.872751,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00005_044250",
+      "problem_id": "HumanEval_105_by_length",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.87081,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00009_044485",
+      "problem_id": "HumanEval_120_maximum",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.870632,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00004_002361",
+      "problem_id": "mbpp_622_get_median",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.870625,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00005_025255",
+      "problem_id": "HumanEval_145_order_by_points",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.869952,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00014_032427",
+      "problem_id": "HumanEval_112_reverse_delete",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.869114,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00005_000702",
+      "problem_id": "mbpp_724_power_base_sum",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.868099,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00004_011829",
+      "problem_id": "mbpp_604_reverse_words",
+      "source": "mbpp_js",
+      "mode": "any",
+      "cosine": 0.862832,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "javascript_00017_046808",
+      "problem_id": "HumanEval_28_concatenate",
+      "source": "humaneval_js",
+      "mode": "any",
+      "cosine": 0.86149,
+      "ngram_hit": false
+    }
+  ],
+  "elapsed_sec": 78.291,
+  "docs_per_sec": 9489.43,
+  "peak_rss_mb": 1974.1,
+  "removed_path": "data/scale/dedup/decontam/javascript/removed.jsonl",
+  "config": {
+    "ngram_n": 10,
+    "semantic_threshold": 0.85,
+    "mode": "any",
+    "chunk_rows": 4096,
+    "thresholds": [
+      0.8,
+      0.85,
+      0.9
+    ]
+  }
+}

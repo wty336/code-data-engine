@@ -1,0 +1,60 @@
+{
+  "by_lang": {
+    "cpp": {
+      "bpb_after": {
+        "hi": 0.272882,
+        "lo": 0.219625,
+        "mean": 0.245677,
+        "n": 120,
+        "n_groups": 120
+      },
+      "bpb_before": {
+        "hi": 0.272226,
+        "lo": 0.219627,
+        "mean": 0.2454,
+        "n": 120,
+        "n_groups": 120
+      },
+      "delta": {
+        "hi": 4e-06,
+        "lo": -0.000838,
+        "mean": -0.000278,
+        "n": 120,
+        "n_groups": 120
+      },
+      "paired_docs": 120,
+      "repos": 120
+    }
+  },
+  "config": {
+    "after_dir": "data/scale/dedup/scored/cpp",
+    "before_dir": "data/scale/stage0_3m_clean",
+    "holdout_fraction": 0.1,
+    "max_length": 1024,
+    "per_lang": 120,
+    "seed": "bpb-v1"
+  },
+  "delta_significant": false,
+  "docs_per_sec": 3.48,
+  "elapsed_sec": 68.951,
+  "model": {
+    "device": "cuda",
+    "dtype": "float16",
+    "max_length": 1024,
+    "model_path": "Qwen/Qwen2.5-Coder-1.5B",
+    "torch": "2.8.0+cu128",
+    "transformers": "5.20.2"
+  },
+  "note": "delta = bpb_before - bpb_after，正数表示清洗后每字节所需比特更少；CI 以 repo 为重采样单位（同仓库文档不独立）。",
+  "overall_delta": {
+    "hi": 4e-06,
+    "lo": -0.000838,
+    "mean": -0.000278,
+    "n": 120,
+    "n_groups": 120
+  },
+  "paired_docs": 120,
+  "peak_rss_mb": 13468.0,
+  "repos": 120,
+  "stage": "stage3e_bpb"
+}

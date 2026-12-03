@@ -1,0 +1,56 @@
+{
+  "after_docs": 400,
+  "before_docs": 400,
+  "bpb_after": 0.307915,
+  "bpb_before": 0.392091,
+  "by_lang": {
+    "javascript": {
+      "after": {
+        "hi": 0.321114,
+        "lo": 0.294201,
+        "mean": 0.307915,
+        "n": 400,
+        "n_groups": 397
+      },
+      "before": {
+        "hi": 0.436443,
+        "lo": 0.355683,
+        "mean": 0.392091,
+        "n": 400,
+        "n_groups": 385
+      },
+      "delta": -0.084176,
+      "delta_ci": {
+        "hi": -0.044874,
+        "lo": -0.131859,
+        "mean": -0.084176,
+        "n_after": 400,
+        "n_before": 400
+      },
+      "delta_pct": -21.468
+    }
+  },
+  "config": {
+    "after_dir": "data/scale/dedup/scored/javascript",
+    "before_dir": "data/scale/stage0_3m_clean",
+    "holdout_fraction": 0.1,
+    "limit_shards": 8,
+    "max_length": 1024,
+    "per_lang": 400,
+    "seed": "bpb-v1"
+  },
+  "delta": -0.084176,
+  "delta_pct": -21.468,
+  "elapsed_sec": 42.977,
+  "model": {
+    "device": "cuda",
+    "dtype": "float16",
+    "max_length": 1024,
+    "model_path": "Qwen/Qwen2.5-Coder-1.5B",
+    "torch": "2.8.0+cu128",
+    "transformers": "5.20.2"
+  },
+  "note": "delta = bpb_after - bpb_before；**负值**表示过滤后的语料更容易预测（更好）。两侧独立抽样（各取 8 个分片 × 每语言 N 条），按 repo 做留出与 bootstrap。",
+  "peak_rss_mb": 8785.7,
+  "stage": "stage3e_bpb_unpaired"
+}

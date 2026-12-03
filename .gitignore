@@ -31,3 +31,6 @@ outputs/
 # V1 tidied intermediate pilot/smoke artifacts & V2 large-scale data artifacts
 archive_v1/
 data/scale/
+
+# 第三方评测题库（EvalPlus / MultiPL-E / LiveCodeBench 导出，不入库）
+data/benchmarks/

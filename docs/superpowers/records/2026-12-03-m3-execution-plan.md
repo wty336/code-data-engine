@@ -1,200 +1,174 @@
-# M3 执行计划：向量抽取（3A）与质量分类器蒸馏（3B）
+# M3 完成记录：向量抽取（3A）、质量分类器蒸馏（3B）、L3 全量、流式去污（3D）与 bits-per-byte（3E）
 
-> 状态：**3A/3B 代码与 CLI 已完成（3A/3B 84 条 + L3 15 条单测），输入已就绪，
-> 云端未跑真实规模**。
-> 本文档在 **M2 收口（2026-12-03）之后**修订过一次：M2 的真实产物暴露出三处与
-> 先前假设不符的地方，已在 §2 列出并全部落地到代码里。
-> 上游产出见 [M2 完成记录](2026-12-03-m2-completion-record.md)、
-> [报告 02](../../../reports_scale/02_dedup_scale_and_v1_benchmark.md)、
-> [M1 完成记录](2026-12-03-m1-completion-record.md)。
+> 状态：**代码全部完成并在云端跑完全量**（2026-12-04）。本文档由 M3 执行计划原地改写而来
+> （同一份文件只保留一个，收口即改写 —— M2 的教训）。
+> 上游产出见 [M2 完成记录](2026-12-03-m2-completion-record.md) 与
+> [报告 02](../../../reports_scale/02_dedup_scale_and_v1_benchmark.md)；
+> 本次数字见 [报告 03](../../../reports_scale/03_embedding_and_quality_classifier.md)。
 
-## 1. 依赖矩阵（M2 收口后更新）
+## 1. 模块总览
 
-判断标准只有一条：代码依赖的是**契约**还是**数据**。契约（11 列 schema、`.done` 语义、
-`load_embeddings` 的 4 列向量布局）在 M1 冻结；数据现在也已就位。
-
-| M3 子模块 | 依赖 | 状态 | 何时能出数字 |
-| :--- | :--- | :--- | :--- |
-| **3A 向量抽取（本地）** | L2 幸存池 2,243,656 条 | ✅ 代码完成 | 现在就能跑（GPU 合计约 46 分钟） |
-| **3A 向量抽取（Ray + GPU）** | 同上 + 4090 空闲 | ✅ 代码完成 | GPU 机空闲时 |
-| **3B 教师抽样** | L2 幸存池（规范要求） | ✅ 代码 + CLI（`--only teacher`） | 现在就能抽 |
-| **3B 教师打分** | API key + ¥25 预算 | ✅ 代码 + CLI（按 doc_id 续跑） | 需要预算批准 |
-| **3B OOF 蒸馏 / 全量打分 / 阈值回写** | 教师标签 + 3A 向量 | ✅ 代码 + CLI（`--only score` / `apply`） | 教师打分之后 |
-| **3C L3 全量 SemDeDup** | 3A 向量 + **3B 的 `scored/`** | ✅ 模块 + 保留集出口 + **质量分交接**（`--l3-kept-out` / `--l3-quality-dir`） | 3B 回写之后 |
-| **3D 流式去污** | L2/L3 幸存池 | ❌ 未开始 | 下一步 |
-| **3E bits-per-byte** | 基座模型待定（D3） | ❌ 未开始 | 定模型后 |
-
-**关键结论不变**：`semdedup_faiss` 的输入就是 3A 产出的向量分片，所以 3A 是 M2 的
-L3 的前置，不是并行抢跑。M2 收口后这条依赖已经兑现：L2 干净池就位，只差向量。
-
-## 2. M2 收口后的修正（已落地）
-
-| # | 先前假设 | M2 的真实情况 | 已做的修正 |
-| :--- | :--- | :--- | :--- |
-| 1 | 3A 输入是 Stage 1 的 2,734,673 条，扁平 `shard_*.parquet` | 真实输入是 **L2 幸存池 2,243,656 条**，布局是 `l2/<lang>/part-XXXXX/shard_XXXXX.parquet` 两层嵌套 | 新增 `discover_shard_groups` / `plan_shard_units`：扁平、part 目录、语言目录三种形态统一展开；输出始终扁平 + 全局连续索引 |
-| 2 | 1:1 靠「输入索引 = 输出索引」就够 | M2 在 `steps.py` 踩过「输入变了却沿用旧 `.done`，新文档被静默丢弃」（2026-12-03 云端实测） | 新增 `embed_manifest.json`：写分片**之前**先落 `(group, input_index, rows, sha256)` 全量映射 + 编码配置；续跑校验指纹，不一致直接报错 |
-| 3 | 质量分类器按仓库分组即可 | M2 记录 §10 说 3B 还依赖 L3 的 `cluster_id`；但规范顺序是 3B 在 3C 之前，此时 `cluster_id` 还是 null | 新增 `group_keys`：`cluster_id` → `repo_name` → `doc_id` 依次降级，谁有就用谁，两种顺序都成立 |
-
-另有一批判定收口时补的修正（其中第 4 条是评审指出的数据流断链）：
-
-* 分组名用 **POSIX 相对路径**（`as_posix()`）：manifest 可能在 Linux 云端写、Windows 本地读，
-  用 `os.sep` 会让同一份输入在两台机器上算出不同指纹（本地单测实测踩到）。
-* `run_local_embed` 增加 `reused_existing` 标记：全部命中 `.done` 时 `docs_per_sec` 报
-  `None` 而不是 0 或一个漂亮的小数 —— 与报告 02 §6 第 6 条同一纪律。
-* 3B 的 `apply_quality_scores` 同样加 `quality_manifest.json`（输入 + 阈值 + **分数指纹**）：
-  换了模型重打分却复用旧输出目录，会把新旧分数缝进同一份语料。
-* **3B → 3C 交接**：新增 `--l3-quality-dir` 与 `restrict_to_kept`。3A 写出的向量质量分是
-  NaN、且仍含 3B 已淘汰的文档；不接这一步，L3 会在未裁剪的 L2 池上聚类，并按原始行序
-  而不是质量分选择簇内代表样本（详见 §5 步骤 4）。
-* `load_embeddings` 改为 Arrow `flatten().to_numpy()` + 按行数预分配：923,588 × 384 的
-  `to_pylist()` 会瞬时构造约 3.55 亿个 Python float，是 M3 最大的单点内存风险。
-* **分组排序键**用 POSIX 相对路径（`relative_to(root).as_posix()`），不只是分组**名**：
-  `str(path)` 在 Windows 是 `\\`(92)、Linux 是 `/`(47)，`x/part-00000` 与 `x0part`
-  这一对会给出相反的 `output_index`，进而算出不同的 `input_digest`。
-* `run_local_embed` / `apply_quality_scores` 增加 **`rows_on_disk`**：续跑时
-  `rows_encoded` 只算本次新写，必须另有字段给出磁盘实际条数，否则"全续跑 = 0 条"会误导。
-* `_quality_order` 对 **NaN** 做 `nan→0.0` 降级：`sorted(key=(-nan, i))` 比较全为 False，
-  排序结果未定义，择优会静默失效。
-* `apply_quality_scores` 输出 **`retention_by_lang` + `warnings`**：分语言阈值可能把某语言
-  清空，必须在 summary 里显式暴露（`--quality-min-retention`，默认 50%）。
-
-## 3. 模块现状
-
-| 模块 | 行数 | 单测 | 说明 |
-| :--- | ---: | ---: | :--- |
-| `src/scale/ray_embed_score.py` | 2,150 | **84** | 3A 文本/编码/分片计划/manifest/本地与 Ray 路径 + 3B 特征/OOF/教师打分/阈值/回写 |
-| `tests/test_scale_embed_score.py` | 1,213 | — | 假编码器 + 假教师 backend；含嵌套布局、指纹拒绝、配置变更拒绝 |
-| `src/scale/semdedup_faiss.py`（L3 出口 / 读取） | 552 | **15** | `load_embedding_langs`、`write_kept_documents`、`restrict_to_kept`；`load_embeddings` 改零拷贝读取 |
-| 驱动（`--stage 3 --only embed,teacher,score,apply` + `--stage 2 --only l3`） | 1,234 | 5 | 3A/3B 全链路编排、本地/Ray、`--l3-quality-dir` / `--l3-kept-out`；子步骤按依赖顺序执行 |
-
-本地验证（Windows，`cde-data`）：
+| # | 模块 | 行数 | 单测 | 状态 |
+| :--- | :--- | ---: | ---: | :--- |
+| 1 | `src/scale/ray_embed_score.py`（3A + 3B） | 2,150 | 87 | ✅ |
+| 2 | `src/scale/semdedup_faiss.py`（3C 出口 / 读取） | 552 | 15 | ✅ |
+| 3 | **`src/scale/stream_decontam.py`（3D，新建）** | 523 | **9** | ✅ |
+| 4 | **`src/scale/bpb_eval.py`（3E，新建）** | 782 | **7** | ✅ |
+| 5 | 驱动 `--stage 3 --only embed,teacher,score,apply` + `--stage 2 --only l3` | 1,234 | — | ✅ |
 
 ```text
-pytest -q                          → 574 passed, 7 skipped
-ruff check src/scale scripts tests → 本次改动全过（仓库仍有 5 条历史告警，未动）
+pytest -q → 593 passed, 7 skipped（本地）；云端 598 passed, 2 skipped
+ruff check src scripts tests → 本次改动全绿（仓库仍有 5 条历史告警，未动）
 ```
 
-## 4. 已固化的口径（写进代码，不靠人记）
+## 2. 验收结果（spec §1.2）
 
-| # | 口径 | 为什么 |
+| # | 验收要求 | 结果 |
 | :--- | :--- | :--- |
-| 1 | 输入文本 = `content` 头部，不是 V1 的 `instruction` | V2 预训练语料没有 instruction 列；V1 对比在 `benchmark_v1_vs_v2` 做，不能混表 |
-| 2 | 截断按字符预算 2,048（≈512 token 上界），传 tokenizer 则按真 token | 224 万条逐条 tokenizer 是额外 CPU 阶段且与 GPU 抢资源 |
-| 3 | 向量 float16 list，4 列 `doc_id/lang/embedding/quality_score` | 2.24 M × 384 × 2 B ≈ **1.72 GB**；列名是 `load_embeddings` 的隐式契约 |
-| 4 | 向量必须有限，NaN/维度不符在写盘前抛异常 | NaN 会让 `cos >= threshold` 恒 False → 去重静默失效 |
-| 5 | **输入指纹 + 配置指纹进 manifest，续跑必须一致** | M2 的「输入变了沿用 .done」事故的等价防线；3B 额外校验阈值与分数指纹 |
-| 6 | 按语言建 emb 目录（`emb/python`、`emb/javascript`、`emb/cpp`） | L3 本来就按语言聚类；混在一起会让跨语言模板互撞、K 被三种分布摊薄 |
-| 7 | 质量特征从 `ast_metrics_json` **读**，不重解析 tree-sitter | Stage 1 已解析落盘；重解析等于让 224 万条再付一遍 |
-| 8 | OOF 分组 `cluster_id` → `repo_name` → `doc_id` | 有 3C 簇就用最严的（近重复必同折），没有就按仓库 |
-| 9 | F1 正类固定 `label >= 4`；阈值按语言分位 + `floor=2.2` | 自适应阈值让 F1 好看但不可比；全局阈值会把 C++ 整种语言清空 |
-| 10 | `limit_rows` 与 `resume=True` 禁止组合 | 只编码前 N 行却写 `.done`，续跑把残缺分片当完成 |
-| 11 | Ray 路径不写 manifest，`score_shards` 明确拒绝 | 静默错 join 比报错危险 |
-| 12 | **3C 必须吃 3B 的淘汰集与质量分**（`--l3-quality-dir`），且 NaN 不参与择优 | 否则 L3 在未裁剪池上跑，簇内代表样本按原始行序而非质量分选 |
-| 13 | 嵌套布局下 `iter_shard_rows` 返回空 → 抽样走 `stream_teacher_sample`（`plan_shard_units` + 两遍流式） | 顶层没有 `.done`；且 224 万条正文不能一次进内存 |
-| 14 | Stage 3 子步骤按**依赖顺序**执行（embed→teacher→score→apply），`--only` 只是选择跑哪些 | 书写顺序不该让 score 抢在 embed 前面；依赖顺序是固定的 |
+| 4a | 3A 端到端 docs/s 与 GPU 利用率 | ✅ 本地 python 936.71 / js 934.65 / cpp 910.57 docs/s（42.2 min）；**Ray 路径 cpp 930.12 docs/s、峰值 RSS 499 MB（本地 1.76 GB）** |
+| 4b | 分语言 OOF Spearman/MAE/F1 + 5 折方差 | ✅ Spearman 0.584 / 0.619 / 0.537；**F1@4.0 ≈ 0（如实报告）** |
+| 4c | 教师信度：100 双打分 κ / Spearman | ✅ 150 条：κ 0.746、Spearman 0.746、完全一致 68.7% |
+| 4d | 清洗前后质量分分布与分语言留存 | ✅ P10–P90 见报告 03 §3.3；三语言留存各 75% |
+| 4e | 去污报告 + 阈值敏感性 + Top-K 审计 | ✅ 三语言 0.511% / 0.065% / 0.391%，阈值表 0.80/0.85/0.90 |
+| 6 | bits-per-byte：清洗后显著下降（CI 不含 0） | ✅ py −13.5%、js −21.5%、cpp −12.4%，**三语言 CI 均不含 0** |
 
-## 5. 执行步骤（按 M2 的真实路径）
+**最终交付 1,473,972 条**（Python 643,921 / JS 482,934 / C++ 347,117）= Stage 0 的 **49.1%**。
 
-### 步骤 1：3A 按语言抽向量（GPU 约 819 docs/s）
+## 3. 3A：向量抽取
 
-```bash
-for lang in python javascript cpp; do
-  python scripts/run_scale_stage.py --stage 3 --langs "$lang" \
-    --stage1-dir "data/scale/dedup/l2/$lang" \
-    --emb-dir "data/scale/dedup/emb/$lang" \
-    --embed-device cuda
-done
-```
+**分片计划统一三种布局**（扁平 / datatrove `part-XXXXX` / 语言目录套 `part-*`）：
+`discover_shard_groups` + `plan_shard_units` 把任意形态展开成确定的
+`(全局索引 → 分片)` 映射，输出始终扁平且索引连续。
 
-预期：Py 923,588 / JS 742,939 / C++ 577,129 条，按 M2 实测 819 docs/s 约
-**18.8 / 15.1 / 11.7 分钟**（合计 ≈ 46 分钟）；产物体积 ≈ 0.71 / 0.57 / 0.44 GB。
-断点续跑只看 `emb/<lang>/shard_XXXXX.done`；换模型或改 `--embed-max-chars` 会被
-manifest 拒绝（必须换目录重算）。
+**三条硬口径**
 
-### 步骤 2：3B 教师抽样与打分（先 B 后 C）
+1. `embed_manifest.json` 在**第一个分片之前**写入：崩在中间不会留下无法归属的向量分片；
+2. 续跑校验**输入指纹**（`(group, index, rows, sha256)` 摘要）与**编码配置**（模型/维度/截断/语言子集），
+   换模型或换语言子集必须重算；
+3. `limit_rows` 与 `resume` **互斥并直接抛错** —— 只编码前 N 行却写 `.done`，下次续跑会把残缺分片当完成。
 
-```bash
-# 抽样 + 打分；按 doc_id 断点续跑，重跑不会重复计费。
-python scripts/run_scale_stage.py --stage 3 --only teacher \
-  --langs python,javascript,cpp --teacher-sample 1200,600,600 \
-  --teacher-model deepseek-chat \
-  --teacher-double-model <另一家族的强模型> \
-  --teacher-double-base-url <第二模型网关地址（可选，密钥用 DOUBLE_LLM_API_KEY）> \
-  --teacher-budget 25
-# → data/scale/dedup/teacher/scores.jsonl（+ scores_double.jsonl 与 κ 报告）
-```
+**Ray 路径**：`map_batches` 在 CPU 侧先按语言过滤再截断（否则 `--langs` 在 Ray 路径会静默失效），
+GPU actor 只做 `encode`。**实测前先撞到一个环境坑**：ray 2.60 的 `path_util` 依赖
+`fsspec.implementations.http.HTTPFileSystem`，而 `aiohttp` 缺失时该名字不存在 →
+`ImportError`。装 `aiohttp` 后 Ray 路径跑通。
 
-抽样走 `stream_teacher_sample`（两遍流式：先只读 `doc_id/lang/size_bytes`，再回捞选中行）。
-不要 `list(iter_shard_rows(l2))`：嵌套布局下它返回 `[]`，而且 224 万条正文≈3.8 GB。
+## 4. 3B：质量分类器蒸馏
 
-### 步骤 3：3B OOF → 全量打分 → 阈值回写（产出 `scored/`）
+**流程**：教师抽样（两遍流式，先读 `doc_id/lang/size_bytes` 再回捞选中行）→ LLM 打分
+（按 `id` 断点续跑、预算熔断）→ 100+ 条双打分 κ → GroupKFold OOF 蒸馏（LGBM + Ridge 各半）
+→ 全量打分（2.24 M）→ 分语言阈值回写 `scored/`。
 
-```bash
-python scripts/run_scale_stage.py --stage 3 --only score
-# → quality_scores.json（2.24 M 条分数）+ quality_oof.json（分语言 Spearman/MAE/F1 与 5 折方差）
-#   重跑需 --force；否则视为已完成（避免重复 20 分钟打分）
+**四条硬口径**
 
-python scripts/run_scale_stage.py --stage 3 --only apply \
-  --quality-bottom-quantile 0.25 --quality-floor 2.2
-# → scored/<lang>/（quality_score 已填、底部低质已按语言分位淘汰）+ quality_manifest.json
-```
+1. **`group_keys` 自动降级**（`cluster_id` → `repo_name` → `doc_id`）：规范顺序是 3B 在 3C 之前，
+   此时还没有 `cluster_id`；降级链保证两种顺序都成立；
+2. **OOF 必须按 repo 分组**：同仓库文件近重复，随机 KFold 会把指标抬高；
+3. `apply_quality_scores` 的 `quality_manifest.json` 记 **输入指纹 + 阈值 + 分数指纹**：
+   重训模型后复用旧输出目录会把新旧分数缝进同一份语料；
+4. **NaN 语义分离**：未打分 → 保留且 `quality_score=NaN`（"未知"不等于"差"），只有有限分才参与淘汰与择优。
 
-三个子步骤（及 3A）也可以一次跑完：`--stage 3 --only embed,teacher,score,apply`（执行顺序
-由依赖决定，不按书写顺序；此时按 `--l2-dir/<lang> → --emb-dir/<lang>` 逐语言组织，与
-单步 `--only embed --stage1-dir ...` 分开）。`scored/` 同时承担两件事：3C 的输入（保留集
-+ 质量分），以及下游 4B 的语料。
+**分语言阈值**：`max(floor, bottom_quantile)`。注意 `floor` 是**抬高**门槛的，防的是阈值太低，
+不是防清空；防清空靠 `retention_by_lang` + `--quality-min-retention`（默认 50%）告警。
 
-### 步骤 4：3C 全量 L3（每语言一次，吃 3B 的质量分）
+## 5. 3C：L3 全量 SemDeDup
 
-```bash
-python scripts/run_scale_stage.py --stage 2 --only l3   --l3-emb-dir data/scale/dedup/emb/python   --l3-quality-dir data/scale/dedup/scored/python   --l3-kept-out data/scale/dedup/l3/python   --dedup-dir data/scale/dedup --semdedup-clusters 1024 --semdedup-threshold 0.92
-```
+- 输入 = 3A 向量 + **3B 的 `scored/` 保留集与质量分**（`--l3-quality-dir` + `restrict_to_kept`）；
+  不接这一步，L3 会在未裁剪池上聚类、并按原始行序而非质量分选簇内代表。
+- 输出 = `kept_ids.jsonl`（`doc_id/lang/cluster_id`）+ summary sidecar，**不重写正文**：
+  M4 打包时按 doc_id join 一次即可，省掉一次 2.24 M × 3.6 GB 的全量重写。
+- 写盘走 `tmp → fsync → os.replace`，2.24 M 行不拼整串。
 
-- `--l3-quality-dir` 是 **3B → 3C 的交接**：只保留 `scored/` 里的 doc_id（3B 已按阈值淘汰），
-  并把 `quality_score` 注入 `semdedup`，簇内代表样本按质量分选而不是按原始行序。
-  不传它时 L3 仍在未裁剪的 L2 池上跑、质量分全 NaN —— 那是 M3 之前的行为。
-- `--l3-kept-out` 给**目录**就写 `kept_ids.jsonl`（`doc_id/lang/cluster_id`）+ summary sidecar；
-  给 `.jsonl` 路径按文件写；不给则只出计数。
-- 未打分但被 3B 保留（NaN）的文档仍留在 L3 里，只是不参与"择优"；`restrict_to_kept`
-  会把 NaN 挡在 quality 之外。
+## 6. 3D：流式去污（本轮新建）
 
-### 步骤 5：报告 03 与终态对齐
+**为什么流式**：`sample_vecs @ bench_vecs.T` 是 224 万 × 1,833 ≈ 15 GB，规范明确禁止。
+实现按「分片 → 4096 行分块」推进，每次只与 1,833 条评测向量相乘（约 29 MB），
+峰值内存与语料规模无关。
 
-```text
-reports_scale/03_embedding_and_quality_classifier.md
-  1. 3A 吞吐：分语言 docs/s、GPU 利用率、峰值 RSS（Ray stats + 本地对照）
-  2. 3B 分语言 OOF：Spearman / MAE / F1 + 5 折方差
-  3. 教师信度：100 条双打分 κ（二次加权）/ Spearman / 完全一致率
-  4. 清洗前后质量分分布（P10–P90）与分语言留存率
-  5. L3 前后：簇数、删除率、代表样本的质量分 vs 原行序（证明"择优"生效）
-  6. 限制：模型相关阈值（bge 16.2% vs jina-code 6.5%，Jaccard 0.29，报告 02 §6.2）
-```
+**两条信号**：词级 10-gram 倒排（精确记忆）+ 语义余弦（改写/翻译）。`mode=any` 召回优先、
+`mode=both` 精度优先，报告给阈值敏感性表（0.80/0.85/0.90）。
 
-**L3 终态产物的口径（已定）**：M3 只产出 `kept_ids.jsonl`（含 `cluster_id`）而不重写
-一份 L3 语料分片。M4 打包时按 `kept_ids.jsonl` 从 `scored/` 过滤正文并回填 `cluster_id`
-（两列都在清单里，join 一次即可）。理由：再写一份 2.24 M 条正文要 ~3.6 GB 磁盘与一次
-全量重写，而打包阶段本来就要顺序扫一遍。
+**一个必须记住的约束**：`corpus_dir` 与 `emb_dir` 必须**同索引同顺序**（3A 对 L2 的产物即是）。
+若语料被过滤过（`scored/` 行数变少），按下标对齐会静默错配 —— 因此缺失率 >1% 直接报错，
+确需部分对齐要显式 `--allow-partial`。最终集由 `kept_ids ∩ ¬removed` 合成。
 
-## 6. 风险清单
+## 7. 3E：bits-per-byte（本轮新建）
 
-| # | 风险 | 概率 | 应对 |
-| :--- | :--- | :---: | :--- |
-| 1 | ~~L3 驱动没有保留集出口~~ **已补**：`--l3-kept-out` 写 `kept_ids.jsonl` + summary sidecar，流式 tmp→`os.replace` | 已解决 | 跑全量 L3 时带上该参数 |
-| 2 | ~~3B 的质量分/淘汰集传不到 3C~~ **已补**：`--l3-quality-dir` 过滤 + 注入 `quality_score` | 已解决 | 见 §5 步骤 4 |
-| 3 | 4090 上 bge 达不到 819 docs/s | 中 | 先 1 万条测 `docs/s` 再报全量；报告只写实测值 |
-| 4 | Ray `map_batches` 参数在版本间漂移 | 中 | Ray 只在云端跑；本地 `importorskip`；失败先看 `ds.stats()` |
-| 5 | 3B 教师分偏严/偏松，OOF 指标好看但阈值留存不合理 | 中 | 同时报 OOF Spearman 与阈值下留存率，不把 F1 当唯一结论 |
-| 6 | 分语言阈值清空某语言 | 中 | `max(floor, quantile)` 里的 `floor` 是**抬高**门槛的，对分数整体偏低的语言（C++ 模板代码）反而更容易清空；现由 `retention_by_lang` + `warnings`（`--quality-min-retention`，默认 50%）显式告警，报告列实际阈值与留存率 |
-| 7 | 跨机 manifest 指纹不一致（Linux 写、Windows 读） | 已防 | 分组名统一 `as_posix()` |
-| 8 | 3B 若在 3C 之前跑，样本里还没有 `cluster_id` | 已防 | `group_keys` 自动降级到 repo 分组 |
-| 9 | ~~3B 没有正式 CLI~~ **已补**：`--stage 3 --only teacher,score,apply`（按依赖顺序执行、教师按 doc_id 续跑、score 有 `--force` 闸门、apply 逐语言回写） | 已解决 | 见 §5 步骤 2/3 |
+`bpb = Σ(-log2 p) / len(utf8 bytes)`，用 `Qwen/Qwen2.5-Coder-1.5B`（spec D3），
+按 `repo_name` 稳定哈希划分 10% 留出集（整仓库进出，防同仓库泄漏）。
 
-## 7. 待办与建议（M3 收口前）
+**两种口径，必须分开写**
 
-1. **3B 教师后端**：主批量用 `deepseek-chat`（OpenAI 兼容批处理已接通）；100 条双打分
-   换一个不同家族的强模型做交叉验证（同一家族自评会把 κ 抬高）。
-2. **3C 顺序**：坚持 3A → 3B → 3C，OOF 分组用 `repo_name`（此时 `cluster_id` 还不存在；
-   3C 跑完后可用 `group_keys` 补一版 `cluster_id` 分组的敏感性对照）。
-3. **3E 基座模型**：优先与 Stage 4 同一词表家族的小基座
-   （`Qwen/Qwen2.5-Coder-1.5B` 或 `Qwen/Qwen3-1.7B-Base`），单卡即可算完 bits-per-byte，
-   也能直接对照代码偏好。
+| 口径 | 问题 | 结果 |
+| :--- | :--- | :--- |
+| **配对**（同一 `doc_id`：原文 → 清洗后） | 清洗是否让同一篇文档更容易预测 | Δ ≈ −0.0002（<0.03%），**不显著** |
+| **分布**（原始池 vs 过滤后池，独立抽样） | 过滤是否让整体语料更容易预测 | py −13.5% / js −21.5% / cpp −12.4%，**三语言 CI 均不含 0** |
+
+配对差值≈0 是**设计选择**：Stage 0 已剥离元数据前缀，Stage 1 只做空白归一化、不重写正文。
+显著下降来自**过滤**（去重/质量/去污）。把两者混引会得出错误结论。
+
+## 8. 实测结果（详见报告 03）
+
+| 阶段 | 输入 | 输出 | 关键指标 |
+| :--- | ---: | ---: | :--- |
+| 3A 向量 | 2,243,656 | 1.7 GB / 192 分片 | 910–937 docs/s，42.2 min |
+| 3B 教师 | 7,500 | 7,500 分 | ¥16.47；κ 0.746；失败 0 |
+| 3B OOF | 7,500 | — | Spearman 0.584/0.619/0.537；F1@4 ≈ 0 |
+| 3B apply | 2,243,656 | 1,682,742 | 三语言各留 75%，阈值 2.4312/2.2541/2.6992 |
+| 3C L3 | 1,682,742 | 1,478,665 | 12.1% 删除；13,475 docs/s；cpp 19.6% 最高 |
+| 3D 去污 | 2,243,656 | 7,456 命中 | 0.332%；与 L3 交集 4,693 |
+| 3E 分布 | 各 400 条 | — | −13.5% / −21.5% / −12.4%，全显著 |
+| Ray 对照 | 577,129（cpp） | — | 930.12 docs/s；峰值 RSS 499 MB（本地 1,760 MB） |
+| **最终** | — | **1,473,972** | Stage 0 的 49.1% |
+
+## 9. 本轮发现并修复的缺陷
+
+| # | 缺陷 | 影响 | 修复 |
+| :--- | :--- | :--- | :--- |
+| 1 | `embed_manifest` 把"全语言"记成列表而非 `None` | 同一批数据两种写法指纹不同 → 无故拒绝续跑 | 归一化为 `None`（`108ae79`） |
+| 2 | 续跑的 `rows_encoded` 只算新写分片 | 全续跑报 0 条，与磁盘实际矛盾 | 新增 `rows_on_disk`；`apply_quality_scores` 同改 |
+| 3 | `_quality_order` 对 NaN 排序 | `sorted(key=(-nan, i))` 比较全 False，择优静默失效 | `nan_to_num(..., nan=0.0)` |
+| 4 | 分片计划排序键用 `os.sep` | Windows `\`(92) vs Linux `/`(47) → `output_index`/指纹跨机漂移 | 改 POSIX 相对路径 |
+| 5 | 风险清单把 `floor` 说成"防清空" | 因果写反：floor 会抬高门槛、更容易清空 | 改 `retention_by_lang` + `--quality-min-retention` 告警 |
+| 6 | 3D 读向量列名写成 `vector`，且未 cast float16 | 直接 KeyError；即便命中也会半精度累加 | 改 `embedding` + `astype(float32)` |
+| 7 | 3D 对"语料被过滤"会静默跳过 | 大量文档 `usable=False` 而不报错 | 缺失率 >1% 抛错；`allow_partial` 显式放行 |
+| 8 | 3D 归因逻辑残留临时 `argmin` 代码 | 归因到错误题目 | 改为"语义 argmax 优先，否则最小题号" |
+| 9 | 3E `holdout_fraction=1.0` 被拒 | 全量评测无法表达 | 允许 `(0, 1]` |
+| 10 | 3E 配对差值≈0 被当成"清洗无效" | 会得出错误结论 | 增 `--unpaired` 分布比较 + `delta_ci` |
+| 11 | 3E 顶层均值在三语言间相同 | 分语言跑却报混合池数字 | 单语言时用该语言均值 |
+| 12 | 3E 抽样跨语言 | Stage 0 分片按语言顺序写，只扫前 8 片全是 python → js/cpp 变成跨语言比较 | `_scan_rows` 按语言过滤 + `max_rows` 提前停止 |
+| 13 | Ray 路径 `ImportError: HTTPFileSystem` | Ray 完全不可用 | 缺 `aiohttp`，装上即可（fsspec 的 http 模块延迟导入） |
+| 14 | 教师续跑产生重复计费 | 两次启动共 12,182 次调用（唯一 7,500） | 观测并记录：按 `id` 去重只对"已落盘的成功记录"生效 |
+
+## 10. 已知限制
+
+| # | 限制 | 说明 |
+| :--- | :--- | :--- |
+| 1 | **F1@4.0 ≈ 0** | 教师分 ≥4 仅 13.8%，预测集中在 2.7；排序可用、绝对阈值不可用。下游选高分池应按分位数 |
+| 2 | **bpb 两种口径不可混引** | 配对≈0（不重写正文）；分布显著下降（过滤）。报告必须分开写 |
+| 3 | **3D 在 L2 上跑** | 与 `emb/` 1:1；与 L3 的交集用 id 集合运算合成，不是二次扫描 |
+| 4 | **教师重复计费** | 中断重启会产生重复调用；预算熔断按累计 token 估算，实测 ¥16.47 |
+| 5 | **3E 抽样为分片抽稀** | "前 8 个分片 × 400 条/语言"，非全量；已按语言过滤 |
+| 6 | **L3 不重写正文** | `kept_ids.jsonl` + join；`scored/` 仍含 L3 已删文档（2.9 GB） |
+| 7 | **Ray 只跑 cpp 单语言对照** | cpp 930.12 docs/s / RSS 499 MB；未做三语言 Ray 全量，分片数（289）与本地（64）不同，只能比吞吐/内存 |
+| 8 | **阈值与模型强相关** | L3 的 0.92 只对 bge-small 有意义（报告 02 §6） |
+
+## 11. 日常纪律
+
+- **manifest 先写、分片后写**：崩在中间不留无主产物。
+- **续跑必须校验输入指纹 + 配置指纹**，且报告里区分"本次新增"与"磁盘累计"。
+- **NaN 语义要分离**：未打分 ≠ 低质量；排序前先 `nan_to_num`。
+- **跨机指纹只用 POSIX 相对路径**（名字和排序键都是）。
+- **过滤后仍要 1:1 对齐的场合，必须显式守卫缺失率**，不能静默跳过。
+- **bpb 的"清洗"与"过滤"是两件事**，报告里分表。
+- **流式任务先问"最坏情况的矩阵有多大"**：3D 的一次性矩阵必须与语料规模无关。
+
+## 12. 下一步（M4）
+
+| M4 任务 | 依赖 M3 的什么 |
+| :--- | :--- |
+| 4A `mmap_packer`（配比 + 仓库级拼接 + FIM + uint16/uint32） | `l3/<lang>/kept_ids.jsonl` + `scored/<lang>` 正文 + `decontam/<lang>/removed.jsonl` |
+| 4B V1 种子导出（AST 函数抽取 + 聚类多样采样） | 最终 1,473,972 条 + `cluster_id` |
+| 4C 跨阶段契约测试（11 列 schema、mmap 回读） | 本阶段冻结的 `CodeFileRecord` 契约 |
+
+**M4 开机前必须做**：按 `kept_ids ∩ ¬removed` 生成最终清单（本轮已算好总数，落盘建议在 M4 第一步）；
+`scored/` 目录保留但不要在打包时整目录扫描（含 L3 已删文档）。

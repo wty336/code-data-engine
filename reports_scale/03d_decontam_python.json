@@ -1,0 +1,204 @@
+{
+  "stage": "stage3d_decontam",
+  "documents": 923588,
+  "removed": 4723,
+  "retention": 0.994886,
+  "removal_rate": 0.005114,
+  "ngram_hits": 3785,
+  "semantic_hits": 986,
+  "by_lang": {
+    "python": 923588
+  },
+  "removed_by_lang": {
+    "python": 4723
+  },
+  "removed_by_source": {
+    "livecodebench": 2198,
+    "humaneval_plus": 2025,
+    "mbpp_plus": 500
+  },
+  "threshold_table": {
+    "0.80": 8797,
+    "0.85": 986,
+    "0.90": 70
+  },
+  "problems": 717,
+  "missing_vectors": 0,
+  "samples": [
+    {
+      "doc_id": "python_00004_031030",
+      "problem_id": "HumanEval/3",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.978048,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00012_042941",
+      "problem_id": "HumanEval/105",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.972672,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00018_001919",
+      "problem_id": "HumanEval/96",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.970914,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00006_036628",
+      "problem_id": "HumanEval/148",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.955379,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00004_027490",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.929566,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00015_047881",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.926131,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00005_026156",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.925398,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00019_014020",
+      "problem_id": "102",
+      "source": "mbpp_plus",
+      "mode": "any",
+      "cosine": 0.925395,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00004_002784",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.925299,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00021_048351",
+      "problem_id": "HumanEval/53",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.92346,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00012_032669",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.922821,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00004_011583",
+      "problem_id": "HumanEval/114",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.922411,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00007_035059",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.921654,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00021_034772",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.921229,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00002_002630",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.919334,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00015_008789",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.91906,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00018_009247",
+      "problem_id": "HumanEval/59",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.918672,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00013_023280",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.918276,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "python_00013_014538",
+      "problem_id": "HumanEval/31",
+      "source": "humaneval_plus",
+      "mode": "any",
+      "cosine": 0.918011,
+      "ngram_hit": true
+    },
+    {
+      "doc_id": "python_00022_030957",
+      "problem_id": "3793",
+      "source": "livecodebench",
+      "mode": "any",
+      "cosine": 0.91779,
+      "ngram_hit": false
+    }
+  ],
+  "elapsed_sec": 123.223,
+  "docs_per_sec": 7495.26,
+  "peak_rss_mb": 2093.5,
+  "removed_path": "data/scale/dedup/decontam/python/removed.jsonl",
+  "config": {
+    "ngram_n": 10,
+    "semantic_threshold": 0.85,
+    "mode": "any",
+    "chunk_rows": 4096,
+    "thresholds": [
+      0.8,
+      0.85,
+      0.9
+    ]
+  }
+}

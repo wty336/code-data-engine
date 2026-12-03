@@ -1,0 +1,203 @@
+{
+  "stage": "stage3d_decontam",
+  "documents": 577129,
+  "removed": 2254,
+  "retention": 0.996094,
+  "removal_rate": 0.003906,
+  "ngram_hits": 699,
+  "semantic_hits": 1557,
+  "by_lang": {
+    "cpp": 577129
+  },
+  "removed_by_lang": {
+    "cpp": 2254
+  },
+  "removed_by_source": {
+    "humaneval_cpp": 1944,
+    "mbpp_cpp": 310
+  },
+  "threshold_table": {
+    "0.80": 28064,
+    "0.85": 1557,
+    "0.90": 4
+  },
+  "problems": 558,
+  "missing_vectors": 0,
+  "samples": [
+    {
+      "doc_id": "cpp_00003_037675",
+      "problem_id": "HumanEval_120_maximum",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.902095,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00004_033452",
+      "problem_id": "HumanEval_47_median",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.901457,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00011_030437",
+      "problem_id": "HumanEval_114_minSubArraySum",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.90116,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00005_001096",
+      "problem_id": "HumanEval_35_max_element",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.900411,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00005_025611",
+      "problem_id": "HumanEval_47_median",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.898139,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00002_000228",
+      "problem_id": "HumanEval_64_vowels_count",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.897771,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00007_031682",
+      "problem_id": "HumanEval_120_maximum",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.894299,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00008_012441",
+      "problem_id": "HumanEval_120_maximum",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.894297,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00005_038441",
+      "problem_id": "HumanEval_81_numerical_letter_grade",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.891712,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00003_039611",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.891121,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00002_001505",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.890734,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00009_010227",
+      "problem_id": "HumanEval_35_max_element",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.889738,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00002_044702",
+      "problem_id": "HumanEval_64_vowels_count",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.889222,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00006_047847",
+      "problem_id": "HumanEval_120_maximum",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.888685,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00009_004710",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.888399,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00012_016024",
+      "problem_id": "mbpp_168_frequency",
+      "source": "mbpp_cpp",
+      "mode": "any",
+      "cosine": 0.887945,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00008_018684",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.887793,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00013_032683",
+      "problem_id": "HumanEval_35_max_element",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.887424,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00009_006464",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.887199,
+      "ngram_hit": false
+    },
+    {
+      "doc_id": "cpp_00013_049727",
+      "problem_id": "HumanEval_116_sort_array",
+      "source": "humaneval_cpp",
+      "mode": "any",
+      "cosine": 0.886844,
+      "ngram_hit": false
+    }
+  ],
+  "elapsed_sec": 82.751,
+  "docs_per_sec": 6974.27,
+  "peak_rss_mb": 2070.4,
+  "removed_path": "data/scale/dedup/decontam/cpp/removed.jsonl",
+  "config": {
+    "ngram_n": 10,
+    "semantic_threshold": 0.85,
+    "mode": "any",
+    "chunk_rows": 4096,
+    "thresholds": [
+      0.8,
+      0.85,
+      0.9
+    ]
+  }
+}
