@@ -27,3 +27,7 @@ outputs/
 # local scratch + SSH askpass helper (contains credentials) - never commit
 .probe/
 .sshtools/
+
+# V1 tidied intermediate pilot/smoke artifacts & V2 large-scale data artifacts
+archive_v1/
+data/scale/
