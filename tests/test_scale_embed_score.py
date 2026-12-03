@@ -1267,3 +1267,150 @@ def test_apply_quality_scores_reports_per_language_retention(tmp_path: Path) -> 
     assert summary["retention_by_lang"] == {"cpp": 0.0, "python": 1.0}
     assert summary["rows_on_disk"] == summary["rows_out"] == 2
     assert any("cpp" in warning for warning in summary["warnings"]), summary["warnings"]
+
+
+def test_local_embed_collapses_all_languages_to_none_for_manifest_resume(
+    tmp_path: Path,
+) -> None:
+    """`--langs python,javascript,cpp` 与省略（None）必须算同一配置，且兼容旧冒烟 manifest。"""
+    from src.scale.ray_embed_score import EMBED_MANIFEST_NAME, read_embed_manifest
+
+    stage1 = tmp_path / "stage1"
+    emb = tmp_path / "emb"
+    _write_stage1(
+        stage1,
+        [
+            _row("p_00001_000000", lang="python"),
+            _row("j_00001_000000", lang="javascript"),
+            _row("c_00001_000000", lang="cpp"),
+        ],
+        per_shard=3,
+    )
+    first = run_local_embed(
+        stage1,
+        emb,
+        encoder=HashEncoder(),
+        languages=["python", "javascript", "cpp"],
+        show_progress=False,
+    )
+    manifest = read_embed_manifest(emb)
+    assert manifest is not None
+    assert manifest["config"]["languages"] is None
+
+    # 不传 languages 续跑（Python 默认）应直接复用；子集仍必须拒绝。
+    resumed = run_local_embed(stage1, emb, encoder=HashEncoder(), show_progress=False)
+    assert resumed["reused_existing"] is True
+    assert resumed["rows_on_disk"] == first["rows_encoded"] == 3
+    with pytest.raises(ValueError, match="编码配置"):
+        run_local_embed(
+            stage1, emb, encoder=HashEncoder(), languages=["python"], show_progress=False
+        )
+
+    # 兼容之前冒烟已经写进盘里的 `["cpp", "javascript", "python"]`。
+    manifest["config"]["languages"] = ["cpp", "javascript", "python"]
+    (emb / EMBED_MANIFEST_NAME).write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    resumed_legacy = run_local_embed(
+        stage1, emb, encoder=HashEncoder(), show_progress=False
+    )
+    assert resumed_legacy["reused_existing"] is True
+
+
+def test_stage3_combo_embed_score_apply_uses_per_language_roots(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`--stage 3 --only embed,score,apply` 应按 `<l2>/<lang> → <emb>/<lang>` 联跑并拒混 `--stage1-dir`。"""
+    import scripts.run_scale_stage as cli
+
+    l2 = tmp_path / "l2"
+    emb = tmp_path / "emb"
+    scored = tmp_path / "scored"
+    py = [
+        _row(
+            f"p_00001_{i:06d}",
+            repo_name=f"owner/repo{i % 3}",
+            ast_metrics_json=json.dumps({"n_functions": i % 4, "n_lines": 10 + i}),
+        )
+        for i in range(6)
+    ]
+    js = [
+        _row(
+            f"j_00001_{i:06d}",
+            lang="javascript",
+            repo_name=f"owner/js{i % 2}",
+            ast_metrics_json=json.dumps({"n_functions": i % 3, "n_lines": 8 + i}),
+        )
+        for i in range(6)
+    ]
+    _write_nested(l2, {"python/part-00000": py, "javascript/part-00000": js}, per_shard=3)
+
+    teacher_path = tmp_path / "teacher_scores.jsonl"
+    teacher_rows = [
+        {"id": row["doc_id"], "raw_output": json.dumps({"score": (idx % 4) + 2})}
+        for idx, row in enumerate(py + js)
+    ]
+    teacher_path.write_text(
+        "\n".join(json.dumps(item) for item in teacher_rows) + "\n", encoding="utf-8"
+    )
+
+    monkeypatch.setattr(cli, "SentenceTransformerEncoder", lambda *a, **kw: HashEncoder())
+    q_scores = tmp_path / "quality_scores.json"
+    q_oof = tmp_path / "quality_oof.json"
+
+    with pytest.raises(SystemExit, match="不能同时用单目录的 --stage1-dir"):
+        cli.main(
+            [
+                "--stage", "3", "--only", "embed,score",
+                "--stage1-dir", str(l2 / "python"),
+                "--l2-dir", str(l2),
+                "--emb-dir", str(emb),
+                "--teacher-scores", str(teacher_path),
+            ]
+        )
+
+    exit_code = cli.main(
+        [
+            "--stage", "3", "--only", "embed,score,apply",
+            "--l2-dir", str(l2),
+            "--emb-dir", str(emb),
+            "--scored-dir", str(scored),
+            "--teacher-scores", str(teacher_path),
+            "--quality-scores-out", str(q_scores),
+            "--quality-oof-out", str(q_oof),
+            "--langs", "python,javascript",
+            "--quality-folds", "2",
+            "--quality-floor", "0.0",
+        ]
+    )
+    assert exit_code == 0
+    assert (emb / "python" / "embed_manifest.json").is_file()
+    assert (emb / "javascript" / "embed_manifest.json").is_file()
+    assert q_scores.is_file() and q_oof.is_file()
+    assert list((scored / "python").glob("shard_*.parquet"))
+    assert list((scored / "javascript").glob("shard_*.parquet"))
+
+
+def test_teacher_backend_uses_double_credentials_and_base_url(monkeypatch) -> None:
+    from scripts.run_scale_stage import _teacher_backend
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
+    monkeypatch.setenv("DOUBLE_LLM_API_KEY", "qwen-key")
+    monkeypatch.setenv("DOUBLE_LLM_API_BASE_URL", "https://dashscope.example/v1")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_API_BASE_URL", raising=False)
+
+    primary = _teacher_backend("deepseek-chat")
+    assert primary._model == "deepseek-chat"
+    assert primary._client.api_key == "ds-key"
+    assert str(primary._client.base_url).startswith("https://api.deepseek.com")
+
+    double = _teacher_backend("qwen-max", double=True)
+    assert double._model == "qwen-max"
+    assert double._client.api_key == "qwen-key"
+    assert str(double._client.base_url).startswith("https://dashscope.example/v1")
+
+    overridden = _teacher_backend(
+        "qwen-max", double=True, base_url_override="https://override.example/v1"
+    )
+    assert str(overridden._client.base_url).startswith("https://override.example/v1")

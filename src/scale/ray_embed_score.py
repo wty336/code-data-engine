@@ -547,6 +547,42 @@ def read_embed_manifest(emb_dir: Path) -> dict[str, Any] | None:
     return payload
 
 
+def _normalise_languages(languages: Sequence[str] | None) -> list[str] | None:
+    """Canonicalise language filter: empty or covering all allowed languages → ``None``.
+
+    CLI 默认 ``--langs python,javascript,cpp``，而 Python 调用常省略（``None``）。
+    对固定只包含 ``ALLOWED_LANGUAGES`` 的语料而言两者完全等价；归一化进 manifest
+    配置指纹后，混用带与不带 ``--langs`` 续跑不会误判为配置漂移。
+    """
+    if not languages:
+        return None
+    selected = {str(lang) for lang in languages}
+    unknown = selected - set(ALLOWED_LANGUAGES)
+    if unknown:
+        raise ValueError(f"unknown languages {sorted(unknown)}")
+    if selected == set(ALLOWED_LANGUAGES):
+        return None
+    return sorted(selected)
+
+
+def _normalise_manifest_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of ``config`` with full-language lists collapsed to ``None``.
+
+    这样之前冒烟已经写进 ``embed_manifest.json`` 的 ``["cpp", "javascript", "python"]``
+    也能与归一化后的 ``None`` 无痛续跑。
+    """
+    normalised = dict(config)
+    langs = normalised.get("languages")
+    if isinstance(langs, (list, tuple, set)):
+        selected = {str(item) for item in langs}
+        normalised["languages"] = (
+            None
+            if not selected or selected == set(ALLOWED_LANGUAGES)
+            else sorted(selected)
+        )
+    return normalised
+
+
 def _check_embed_manifest(
     emb_dir: Path,
     units: Sequence[ShardUnit],
@@ -573,7 +609,7 @@ def _check_embed_manifest(
             f"现输入={digest[:12]}…）：输入分片集已变，旧 .done 的索引指向的是别的文档。"
             "续跑会静默错配 —— 请换一个 emb 目录重跑。"
         )
-    if manifest["config"] != config:
+    if _normalise_manifest_config(manifest["config"]) != _normalise_manifest_config(config):
         raise ValueError(
             f"{emb_dir} 的编码配置与本次不同：manifest={manifest['config']}，"
             f"本次={config}。换模型/截断长度必须重算全部向量（否则同一份语料会有两种语义）。"
@@ -606,11 +642,8 @@ def run_local_embed(
     """
     stage1_dir = Path(stage1_dir)
     emb_dir = Path(emb_dir)
-    languages_set = set(languages) if languages else None
-    if languages_set is not None:
-        unknown = languages_set - set(ALLOWED_LANGUAGES)
-        if unknown:
-            raise ValueError(f"unknown languages {sorted(unknown)}")
+    norm_langs = _normalise_languages(languages)
+    languages_set = set(norm_langs) if norm_langs else None
     if limit_rows is not None and resume:
         # 只编码一个分片的前 N 行却给它写 `.done`：下次续跑会把残缺分片当成已完成，
         # 剩下的行永久丢失。限制行数只能落在一次性冒烟目录里。
@@ -629,8 +662,9 @@ def run_local_embed(
         "encoder": getattr(encoder, "model_name", type(encoder).__name__),
         "dim": EMBEDDING_DIM,
         "max_chars": max_chars,
-        # 语言过滤会改变每个分片的行数，必须进指纹：换语言子集不能沿用旧分片。
-        "languages": sorted(languages_set) if languages_set else None,
+        # 语言过滤会改变每个分片的行数，必须进指纹：换语言子集不能沿用旧分片；
+        # 覆盖全三门语言时与 None 等价，统一记为 None。
+        "languages": norm_langs,
     }
     _check_embed_manifest(emb_dir, units, config)
     if not resume or not (emb_dir / EMBED_MANIFEST_NAME).is_file():
@@ -841,7 +875,9 @@ def run_ray_embed(
 
     Input is read through :func:`plan_shard_units`, so M2's nested
     ``l2/<lang>/part-XXXXX/`` layout works exactly like the flat one; ``languages``
-    filters rows **inside** the CPU stage (see :func:`_prepare_ray_batch`).
+    filters rows **inside** the CPU stage (see :func:`_prepare_ray_batch`). Note that
+    ``resume=True`` only skips writing already-committed output shards (after Ray
+    inference finishes); use :func:`run_local_embed` for zero-recompute shard resume.
     """
     try:
         import ray
@@ -850,6 +886,12 @@ def run_ray_embed(
             "run_ray_embed 需要 Ray：pip install -e '.[scale]'"
         ) from exc
 
+    norm_langs = _normalise_languages(languages)
+    if limit_rows is not None and resume:
+        raise ValueError(
+            "limit_rows 与 resume=True 不能组合：残缺分片会被当成已完成；"
+            "请给冒烟运行单独一个 emb_dir 并传 resume=False（CLI：--no-resume / --embed-limit-rows）"
+        )
     units = plan_shard_units(Path(stage1_dir))
     if not units:
         raise ValueError(f"{stage1_dir} 下没有已提交分片（缺 .done？）")
@@ -857,17 +899,18 @@ def run_ray_embed(
         ray.init(ignore_reinit_error=True)
     started = time.perf_counter()
     dataset = ray.data.read_parquet([str(unit.path) for unit in units])
-    if limit_rows is not None:
-        dataset = dataset.limit(limit_rows)
     dataset = dataset.map_batches(
         _prepare_ray_batch,
         batch_format="pyarrow",
         batch_size=4096,
         fn_kwargs={
             "max_chars": max_chars,
-            "languages": list(languages) if languages else None,
+            "languages": norm_langs,
         },
     )
+    # 限行必须在语言过滤之后：否则 l2/ 按字母序先读 cpp，--langs python --limit-rows 500 会出 0 条。
+    if limit_rows is not None:
+        dataset = dataset.limit(limit_rows)
     actor_kwargs: dict[str, Any] = {
         "model_name": model_name,
         "batch_size": batch_size,
@@ -889,6 +932,10 @@ def run_ray_embed(
     )
     result = write_embedding_shards(records, Path(emb_dir), resume=resume)
     elapsed = time.perf_counter() - started
+    reused = result.shards_written == 0 and bool(result.skipped)
+    rows_on_disk = sum(
+        record.rows for record in load_done_records(Path(emb_dir), verify=False).values()
+    )
     return {
         "stage": "stage3a_embed_ray",
         "input_dir": str(stage1_dir),
@@ -896,8 +943,12 @@ def run_ray_embed(
         "shards_written": result.shards_written,
         "shards_skipped": len(result.skipped),
         "rows_encoded": result.rows_written,
+        "rows_on_disk": rows_on_disk,
+        "reused_existing": reused,
         "elapsed_sec": round(elapsed, 3),
-        "docs_per_sec": round(result.rows_written / elapsed, 2) if elapsed > 0 else None,
+        "docs_per_sec": None
+        if reused or elapsed <= 0
+        else round(result.rows_written / elapsed, 2),
         "peak_rss_mb": peak_rss_mb(),
         "ray_stats": dataset.stats(),
     }

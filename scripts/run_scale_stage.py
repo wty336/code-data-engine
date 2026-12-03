@@ -127,6 +127,7 @@ from src.scale.steps import (
 )
 
 DEFAULT_LANGS = ("python", "javascript", "cpp")
+DEFAULT_STAGE1_DIR = Path("data/scale/stage1")
 SMOKE_ROWS = 5_000
 
 
@@ -313,7 +314,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--teacher-double-model",
         default=None,
-        help="D5 双打分的第二个模型（建议换家族）；给了才会做 100 条 κ 抽检",
+        help=(
+            "D5 双打分的第二个模型（建议换家族）；给了才会做 100 条 κ 抽检。"
+            "跨厂商时配 --teacher-double-base-url 与 DOUBLE_LLM_API_KEY"
+        ),
+    )
+    parser.add_argument(
+        "--teacher-double-base-url",
+        default=None,
+        help="双打分第二模型的 API base URL；缺省读 DOUBLE_LLM_API_BASE_URL，再退回主模型地址",
     )
     parser.add_argument(
         "--teacher-sample",
@@ -362,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=4.0,
         help="F1 的「高质」正类阈值（固定值，保证分语言可比）",
     )
-    parser.add_argument("--stage1-dir", type=Path, default=Path("data/scale/stage1"))
+    parser.add_argument("--stage1-dir", type=Path, default=DEFAULT_STAGE1_DIR)
     parser.add_argument(
         "--langs",
         default=",".join(DEFAULT_LANGS),
@@ -946,35 +955,29 @@ def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
     return summary
 
 
-def _run_stage3_embed(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
-    """Stage 3A：把 L2 幸存分片编码成 embedding 分片（供 L3 与 3B 打分）。
-
-    为什么它排在 M2 之前也不返工：L3 的输入就是这份向量，``semdedup_faiss`` 早就按
-    ``emb 目录 + *.parquet`` 定好了接口，所以 3A 只是把 L3 缺的那一环补上。
-    输入按 M2 的真实布局读取（``l2/<lang>/part-XXXXX/``），输出扁平且全局连续索引，
-    并把 1:1 映射写进 ``embed_manifest.json``；续跑时校验输入指纹与编码配置。
-    Ray 路径会重分区，不能直接接 3B 的逐分片 join（``score_shards`` 会明确报错）。
-    """
-    stage1_dir = Path(args.stage1_dir)
-    emb_dir = Path(args.emb_dir) if args.emb_dir is not None else Path(args.dedup_dir) / "emb"
-    limit_rows = args.embed_limit_rows
-    resume = not args.no_resume
-    if limit_rows is not None and resume:
-        # 冒烟用的行数上限会把「只编码了前 N 条」的分片写成已完成；显式关掉续跑。
-        print("[stage3] --embed-limit-rows 已给出，自动关闭续跑（冒烟语义）")
-        resume = False
-    # 先确认输入存在再加载模型：sentence-transformers 首次会下 ~130 MB 权重，
-    # 为一条「目录是空的」错误付这个代价毫无必要。注意 L2 的产物是
-    # l2/<lang>/part-XXXXX/ 嵌套结构，不能用顶层 .done 判断。
-    units = plan_shard_units(stage1_dir)
-    if not units:
-        raise SystemExit(
-            f"{stage1_dir} 下没有已提交分片；Stage 3A 的输入是 M2 的 L2 幸存池，"
-            "例如 --stage1-dir data/scale/dedup/l2/python（或其上层 l2/）"
-        )
-
+def _build_embedder(args: argparse.Namespace) -> SentenceTransformerEncoder | None:
+    """Create the local encoder once when needed (Ray builds actors on workers)."""
     if args.embed_ray:
-        summary = run_ray_embed(
+        return None
+    return SentenceTransformerEncoder(
+        args.embed_model,
+        device=args.embed_device,
+        batch_size=args.embed_batch_size,
+    )
+
+
+def _embed_directory(
+    args: argparse.Namespace,
+    *,
+    stage1_dir: Path,
+    emb_dir: Path,
+    langs: list[str],
+    resume: bool,
+    encoder: SentenceTransformerEncoder | None,
+) -> dict[str, Any]:
+    """Run Stage 3A for one ``(input_dir, output_dir)`` pair."""
+    if args.embed_ray:
+        return run_ray_embed(
             stage1_dir,
             emb_dir,
             model_name=args.embed_model,
@@ -983,48 +986,128 @@ def _run_stage3_embed(args: argparse.Namespace, langs: list[str]) -> dict[str, A
             actors=args.embed_actors,
             languages=langs,
             resume=resume,
-            limit_rows=limit_rows,
+            limit_rows=args.embed_limit_rows,
         )
-    else:
-        encoder = SentenceTransformerEncoder(
-            args.embed_model,
-            device=args.embed_device,
-            batch_size=args.embed_batch_size,
-        )
-        summary = run_local_embed(
-            stage1_dir,
-            emb_dir,
-            encoder=encoder,
-            batch_size=args.embed_batch_size,
-            max_chars=args.embed_max_chars,
-            languages=langs,
+    assert encoder is not None
+    return run_local_embed(
+        stage1_dir,
+        emb_dir,
+        encoder=encoder,
+        batch_size=args.embed_batch_size,
+        max_chars=args.embed_max_chars,
+        languages=langs,
+        resume=resume,
+        limit_rows=args.embed_limit_rows,
+    )
+
+
+def _run_stage3_embed(
+    args: argparse.Namespace,
+    langs: list[str],
+    *,
+    per_language: bool = False,
+) -> dict[str, Any]:
+    """Stage 3A：把 L2 幸存分片编码成 embedding 分片（供 L3 与 3B 打分）。
+
+    单独跑 ``--only embed`` 时按 ``--stage1-dir → --emb-dir`` 单目录处理（与 M3 执行计划
+    步骤 1 的逐语言循环一致）；与 ``teacher/score/apply`` 同命令联跑（``per_language=True``）
+    时则按 ``_l2_root/<lang> → _emb_root/<lang>`` 分别写入，保证下游 ``score`` 直接能接上。
+    """
+    limit_rows = args.embed_limit_rows
+    resume = not args.no_resume
+    if limit_rows is not None and resume:
+        # 冒烟用的行数上限会把「只编码了前 N 条」的分片写成已完成；显式关掉续跑。
+        print("[stage3] --embed-limit-rows 已给出，自动关闭续跑（冒烟语义）")
+        resume = False
+
+    if not per_language:
+        stage1_dir = Path(args.stage1_dir)
+        emb_dir = Path(args.emb_dir) if args.emb_dir is not None else Path(args.dedup_dir) / "emb"
+        # 先确认输入存在再加载模型：sentence-transformers 首次会下 ~130 MB 权重，
+        # 为一条「目录是空的」错误付这个代价毫无必要。注意 L2 的产物是
+        # l2/<lang>/part-XXXXX/ 嵌套结构，不能用顶层 .done 判断。
+        if not plan_shard_units(stage1_dir):
+            raise SystemExit(
+                f"{stage1_dir} 下没有已提交分片；Stage 3A 的输入是 M2 的 L2 幸存池，"
+                "例如 --stage1-dir data/scale/dedup/l2/python（或其上层 l2/）"
+            )
+        encoder = _build_embedder(args)
+        summary = _embed_directory(
+            args,
+            stage1_dir=stage1_dir,
+            emb_dir=emb_dir,
+            langs=langs,
             resume=resume,
-            limit_rows=limit_rows,
+            encoder=encoder,
         )
-    print(_format_summary(summary))
-    print("[stage3:embed] 下一步：--stage 3 --only score")
-    return summary
+        print(_format_summary(summary))
+        print("[stage3:embed] 下一步：--stage 3 --only score")
+        return summary
+
+    if Path(args.stage1_dir) != DEFAULT_STAGE1_DIR:
+        raise SystemExit(
+            "Stage 3 多步联跑（--only 含 embed 且含 teacher/score/apply）按语言根目录 "
+            "--l2-dir/<lang> → --emb-dir/<lang> 组织，不能同时用单目录的 --stage1-dir；"
+            "请改传 --l2-dir（或拆成单步 --only embed）"
+        )
+    l2_root = _l2_root(args)
+    emb_root = _emb_root(args)
+    lang_inputs = [
+        (lang, l2_root / lang, emb_root / lang)
+        for lang in langs
+        if plan_shard_units(l2_root / lang)
+    ]
+    if not lang_inputs:
+        raise SystemExit(
+            f"{l2_root} 下没有按语言的已提交分片（例如 {l2_root}/{langs[0]}）"
+        )
+    encoder = _build_embedder(args)
+    by_lang: dict[str, Any] = {}
+    for lang, corpus_dir, out_dir in lang_inputs:
+        summary = _embed_directory(
+            args,
+            stage1_dir=corpus_dir,
+            emb_dir=out_dir,
+            langs=[lang],
+            resume=resume,
+            encoder=encoder,
+        )
+        by_lang[lang] = summary
+        print(_format_summary({**summary, "stage": f"stage3a_embed_{lang}"}))
+    return {"stage": "stage3a_embed", "emb_root": str(emb_root), "by_lang": by_lang}
 
 
-def _teacher_backend(model: str) -> Any:
-    """Build an OpenAI-compatible backend from env (same variables as V1 scripts)."""
+def _teacher_backend(
+    model: str,
+    *,
+    double: bool = False,
+    base_url_override: str | None = None,
+) -> Any:
+    """Build an OpenAI-compatible backend from env (``double=True`` allows a second provider)."""
     import os
 
     from src.common.async_llm import OpenAICompatibleBackend
 
-    api_key = (
+    primary_key = (
         os.getenv("LLM_API_KEY")
         or os.getenv("DEEPSEEK_API_KEY")
         or os.getenv("OPENAI_API_KEY", "")
     )
+    api_key = (os.getenv("DOUBLE_LLM_API_KEY") or primary_key) if double else primary_key
     if not api_key:
+        hint = "DOUBLE_LLM_API_KEY / " if double else ""
         raise SystemExit(
-            "teacher 需要 API key：设置 LLM_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY"
+            f"teacher 需要 API key：设置 {hint}LLM_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY"
         )
-    base_url = (
+    primary_url = (
         os.getenv("LLM_API_BASE_URL")
         or os.getenv("OPENAI_BASE_URL")
         or "https://api.deepseek.com"
+    )
+    base_url = (
+        (base_url_override or os.getenv("DOUBLE_LLM_API_BASE_URL") or primary_url)
+        if double
+        else (base_url_override or primary_url)
     )
     return OpenAICompatibleBackend(api_key=api_key, base_url=base_url, model=model)
 
@@ -1055,18 +1138,25 @@ def _run_teacher_scoring(args: argparse.Namespace, langs: list[str]) -> dict[str
     )
     stats.update({"model": model, "scores_path": str(path)})
 
-    if args.teacher_double_model:
+    if args.teacher_double_model and args.teacher_double > 0:
         double_path = path.with_name(path.stem + "_double.jsonl")
-        subset = rows[: max(1, args.teacher_double)]
+        subset = rows[: args.teacher_double]
+        primary_spent = float(stats.get("estimated_rmb") or 0.0)
+        remaining_budget = max(0.0, args.teacher_budget - primary_spent)
         print(
-            f"[stage3:teacher] D5 双打分 {len(subset)} 条（{args.teacher_double_model}）"
+            f"[stage3:teacher] D5 双打分 {len(subset)} 条（{args.teacher_double_model}，"
+            f"剩余预算 ¥{remaining_budget:.2f}）"
         )
         score_teacher_pool(
             subset,
-            backend=_teacher_backend(args.teacher_double_model),
+            backend=_teacher_backend(
+                args.teacher_double_model,
+                double=True,
+                base_url_override=args.teacher_double_base_url,
+            ),
             output_path=double_path,
             concurrency=args.teacher_concurrency,
-            max_budget_rmb=args.teacher_budget,
+            max_budget_rmb=remaining_budget,
             show_progress=True,
         )
         stats["double_model"] = args.teacher_double_model
@@ -1179,7 +1269,8 @@ def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
     steps = _parse_stage3_only(args.only)
     summary: dict[str, Any] = {"steps": steps, "langs": langs}
     if "embed" in steps:
-        summary["embed"] = _run_stage3_embed(args, langs)
+        per_language = any(step in steps for step in ("teacher", "score", "apply"))
+        summary["embed"] = _run_stage3_embed(args, langs, per_language=per_language)
     if "teacher" in steps:
         summary["teacher"] = _run_teacher_scoring(args, langs)
     if "score" in steps:
@@ -1203,15 +1294,24 @@ def _format_summary(summary: dict[str, Any]) -> str:
         "docs_per_sec",
         "rows_in",
         "rows_out",
+        "rows_encoded",
         "rows_kept",
         "rows_dropped",
         "retention",
+        "shards_written",
         "shards_committed",
         "shards_skipped",
         "shards_failed",
         "parts",
         "rows_on_disk",
         "output_rows",
+        "scored",
+        "processed",
+        "skipped",
+        "failed",
+        "estimated_rmb",
+        "n_scored",
+        "n_labelled",
         "conserved",
     ):
         if key in summary:

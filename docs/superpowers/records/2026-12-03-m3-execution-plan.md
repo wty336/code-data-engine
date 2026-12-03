@@ -119,6 +119,7 @@ python scripts/run_scale_stage.py --stage 3 --only teacher \
   --langs python,javascript,cpp --teacher-sample 1200,600,600 \
   --teacher-model deepseek-chat \
   --teacher-double-model <另一家族的强模型> \
+  --teacher-double-base-url <第二模型网关地址（可选，密钥用 DOUBLE_LLM_API_KEY）> \
   --teacher-budget 25
 # → data/scale/dedup/teacher/scores.jsonl（+ scores_double.jsonl 与 κ 报告）
 ```
@@ -138,8 +139,10 @@ python scripts/run_scale_stage.py --stage 3 --only apply \
 # → scored/<lang>/（quality_score 已填、底部低质已按语言分位淘汰）+ quality_manifest.json
 ```
 
-三个子步骤也可以一次跑完：`--only embed,teacher,score,apply`（执行顺序由依赖决定，
-不按书写顺序）。`scored/` 同时承担两件事：3C 的输入（保留集 + 质量分），以及下游 4B 的语料。
+三个子步骤（及 3A）也可以一次跑完：`--stage 3 --only embed,teacher,score,apply`（执行顺序
+由依赖决定，不按书写顺序；此时按 `--l2-dir/<lang> → --emb-dir/<lang>` 逐语言组织，与
+单步 `--only embed --stage1-dir ...` 分开）。`scored/` 同时承担两件事：3C 的输入（保留集
++ 质量分），以及下游 4B 的语料。
 
 ### 步骤 4：3C 全量 L3（每语言一次，吃 3B 的质量分）
 
