@@ -1,0 +1,73 @@
+{
+  "faiss_vs_bruteforce": {
+    "sizes": [
+      {
+        "bruteforce": {
+          "elapsed_sec": 0.442,
+          "error": null,
+          "kept": 1758,
+          "peak_rss_mb": 94.1
+        },
+        "clusters": 40,
+        "dim": 384,
+        "documents": 2000,
+        "faiss": {
+          "elapsed_sec": 0.147,
+          "error": null,
+          "kept": 1758,
+          "peak_rss_mb": 96.9
+        },
+        "kept_jaccard": 1.0,
+        "speedup_bruteforce_over_faiss": 3.007,
+        "theoretical_speedup": 40,
+        "threshold": 0.92
+      },
+      {
+        "bruteforce": {
+          "elapsed_sec": 7.398,
+          "error": null,
+          "kept": 6821,
+          "peak_rss_mb": 207.1
+        },
+        "clusters": 160,
+        "dim": 384,
+        "documents": 8000,
+        "faiss": {
+          "elapsed_sec": 0.239,
+          "error": null,
+          "kept": 6822,
+          "peak_rss_mb": 156.5
+        },
+        "kept_jaccard": 0.9999,
+        "speedup_bruteforce_over_faiss": 30.954,
+        "theoretical_speedup": 160,
+        "threshold": 0.92
+      },
+      {
+        "bruteforce": {
+          "elapsed_sec": 98.503,
+          "error": null,
+          "kept": 20848,
+          "peak_rss_mb": 725.9
+        },
+        "clusters": 256,
+        "dim": 384,
+        "documents": 24497,
+        "faiss": {
+          "elapsed_sec": 1.188,
+          "error": null,
+          "kept": 20850,
+          "peak_rss_mb": 220.7
+        },
+        "kept_jaccard": 0.9999,
+        "speedup_bruteforce_over_faiss": 82.915,
+        "theoretical_speedup": 256,
+        "threshold": 0.92
+      }
+    ],
+    "theoretical_speedup": 256
+  },
+  "peak_rss_mb_start": 70.4,
+  "threshold": 0.92,
+  "threshold_source": "v2-default"
+}

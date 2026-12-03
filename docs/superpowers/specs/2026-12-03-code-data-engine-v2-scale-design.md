@@ -258,7 +258,7 @@ scale = [
 | :--- | :--- | :--- |
 | **M0（0.5 天）** ✅ | 给 V1 打 `git tag v1.0-posttrain-ablation`；更新 `pyproject.toml` `[scale]` 分组；构造 3 语言微型离线 Fixture（90 条） | `pytest` CI 保持全绿 —— **已完成 2026-12-03**，详见 [M0 完成记录](../records/2026-12-03-m0-completion-record.md) |
 | **M1（2 天）** ✅ | `schemas.py` + `sharded_io.py` + `ingest.py` + `tree_sitter_utils.py` + `code_cleaner.py` + `steps.py` + 驱动 | 离线单测 **461 条**（Linux 462）+ 云端 60 片全量摄入 **1336 万条** + 全量清洗 **273.5 万条 / 留存 91.16%** + `kill -9` 续跑**逐字节一致** + 60 条误杀审计（21.67%，据此校准 R4/R5）+ 峰值 RSS **97 MB**。详见 [M1 完成记录](../records/2026-12-03-m1-completion-record.md) |
-| **M2（2.5 天）** | `spark_dedup.py` + `minhash_external.py` + `semdedup_faiss.py` + `benchmark_v1_vs_v2.py` | V1 同源 `24,497` 条回归提速对比 + 云端低内存 Spill 与 OOM 临界点测试 |
+| **M2（2.5 天）** ✅ | `spark_dedup.py` + `datatrove_minhash.py`（生产）+ `minhash_external.py`（回退）+ `semdedup_faiss.py` + `benchmark_v1_vs_v2.py` | L1 273.5 万条：6 GB 堆内 **12.3 GiB（12,600 MiB）内存溢写 + 4.9 GiB（5,039 MiB）磁盘溢写**；L2 datatrove 四阶段移除 **11.39%**；L3 在 24,497 条上 **82.9×** 加速、保留集 Jaccard 0.9999；V1 同源回归 Jaccard 0.895。详见 [M2 完成记录](../records/2026-12-03-m2-completion-record.md) |
 | **M3（2 天）** | `ray_embed_score.py` + `stream_decontam.py` | 微型流式单测 + 云端 GPU 10 万条背压试跑 + 2,400 条教师打分与 OOF 分类器验证 |
 | **M4（2 天）** | `mmap_packer.py` + `bench_mmap_loader.py` + `seed_exporter.py` + `report_writer.py` + `run_scale_pipeline.py` | 离线 `mmap` 往返校验 + `CodeSample` 跨阶段集成测试 |
 | **M5（2~3 天）** | 云端子集 60 片全量运行（32GB CPU 机跑 Stage 0/1/2/4 + 单卡 4090 2~3h 跑 Stage 3），自动生成 5 份报告，更新总 `README.md` 与简历实测数字 | 全量 5 份报告齐全、零 OOM、CI 绿灯 |

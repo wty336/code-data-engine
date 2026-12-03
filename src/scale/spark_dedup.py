@@ -88,7 +88,29 @@ class SparkDedupConfig:
     #: EventLog 目录；None 表示写到输出目录下的 `_eventlog`。
     eventlog_dir: Path | None = None
     #: 输出分片数（Spark 侧 repartition 数）。
-    output_partitions: int = 16
+    #:
+    #: 2.7 M 文档 × 平均 1.7 KB content ⇒ 每个输出分区若过大，`sortWithinPartitions`
+    #: 会在堆内物化整段数据。16 分区时单分区约 170 k 行 ≈ 290 MB，16 个任务并发就顶满 6 GB；
+    #: 64 分区把单分区降到约 70 MB，安全得多。
+    output_partitions: int = 64
+    #: 是否启用 Parquet **向量化读取**。默认关闭。
+    #:
+    #: 向量化读取器按 `columnarReaderBatchSize` 行（默认 4096）申请**连续**内存：
+    #: 4096 × 1.7 KB ≈ 7 MB/批，多个任务并发时在 6 GB 堆内直接
+    #: `OutOfMemoryError: Cannot reserve additional contiguous bytes in the vectorized reader`
+    #: （实测踩到）。这与去重本身的内存模型无关，属于读取侧的分配策略，
+    #: 因此低内存专项压测里把它关掉，让 6 GB 的约束真正作用在 shuffle/聚合上。
+    parquet_vectorized_reader: bool = False
+    #: 非向量化读取时的批大小（行）。越小峰值越低。
+    parquet_batch_size: int = 128
+    #: **低内存路径**：只用小列（doc_id/哈希/仓库/语言/大小）做去重与截断决策，
+    #: 再按 `doc_id` join 回原始宽表。
+    #:
+    #: 为什么必须有这条路：`dropDuplicates` / `Window` 会把**整行**（含 `content`，
+    #: 平均 1.7 KB）带进 shuffle 与聚合状态。273 万条 ≈ 3.6 GB 的宽行在 6 GB 堆内
+    #: 必然 `java.lang.OutOfMemoryError: Java heap space`（2026-12-03 实测两次均挂）。
+    #: 决策列只有约 100 B/行（≈270 MB），join 时宽行按 200 分区摊开后每分区仅 ~18 MB。
+    low_memory_join: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-safe view for the stage manifest."""
@@ -101,6 +123,9 @@ class SparkDedupConfig:
             "enable_exact_dedup": self.enable_exact_dedup,
             "enable_repo_truncation": self.enable_repo_truncation,
             "output_partitions": self.output_partitions,
+            "parquet_vectorized_reader": self.parquet_vectorized_reader,
+            "parquet_batch_size": self.parquet_batch_size,
+            "low_memory_join": self.low_memory_join,
         }
 
 
@@ -154,6 +179,40 @@ def _int(value: Any) -> int:
         return 0
 
 
+def _iter_event_lines(path: Path) -> Any:
+    """Yield raw lines of one Spark EventLog file.
+
+    **Spark 4.x 默认把事件日志写成 zstd 压缩的二进制流**（`events_1_<app>.zstd`），
+    不再是 JSON 文本行 —— 按文本读会一条 `TaskEnd` 都找不到（实测 `task_count = 0`）。
+    这里优先解压；读不了的文件返回空，绝不让一条日志拖垮整次解析。
+    """
+    import io
+
+    if path.suffix == ".zstd":
+        try:
+            import zstandard
+        except ImportError:  # pragma: no cover - 缺依赖时降级
+            return
+        try:
+            decompressor = zstandard.ZstdDecompressor()
+            with (
+                path.open("rb") as raw,
+                decompressor.stream_reader(raw, read_across_frames=True) as reader,
+            ):
+                yield from io.TextIOWrapper(reader, encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001 - 损坏的日志不应中断解析
+            return
+        return
+
+    if path.suffix in {".crc", ".inprogress"}:
+        return
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            yield from handle
+    except OSError:
+        return
+
+
 def parse_eventlog(eventlog_dir: Path) -> SpillMetrics:
     """Aggregate spill/shuffle metrics from every Spark EventLog in ``eventlog_dir``.
 
@@ -176,31 +235,33 @@ def parse_eventlog(eventlog_dir: Path) -> SpillMetrics:
         if not path.is_file():
             continue
         try:
-            with path.open("r", encoding="utf-8", errors="replace") as handle:
-                for line in handle:
-                    line = line.strip()
-                    if not line or '"SparkListenerTaskEnd"' not in line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    metrics = event.get("Task Metrics") or {}
-                    tasks += 1
-                    read = metrics.get("Shuffle Read Metrics") or {}
-                    write = metrics.get("Shuffle Write Metrics") or {}
-                    shuffle_read += _int(read.get("Remote Bytes Read")) + _int(
-                        read.get("Local Bytes Read")
-                    )
-                    records_read += _int(read.get("Total Records Read"))
-                    shuffle_write += _int(write.get("Shuffle Bytes Written"))
-                    records_written += _int(write.get("Shuffle Records Written"))
-                    mem_spilled += _int(metrics.get("Memory Bytes Spilled"))
-                    disk_spilled += _int(metrics.get("Disk Bytes Spilled"))
-                    input_bytes += _int(metrics.get("Input Metrics", {}).get("Bytes Read"))
-                    output_bytes += _int(
-                        metrics.get("Output Metrics", {}).get("Bytes Written")
-                    )
+            for line in _iter_event_lines(path):
+                line = line.strip()
+                if not line or "SparkListenerTaskEnd" not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                # Spark 4 的 v2 日志里 Event 可能是全限定名，用后缀匹配更稳。
+                if not str(event.get("Event", "")).endswith("SparkListenerTaskEnd"):
+                    continue
+                metrics = event.get("Task Metrics") or {}
+                tasks += 1
+                read = metrics.get("Shuffle Read Metrics") or {}
+                write = metrics.get("Shuffle Write Metrics") or {}
+                shuffle_read += _int(read.get("Remote Bytes Read")) + _int(
+                    read.get("Local Bytes Read")
+                )
+                records_read += _int(read.get("Total Records Read"))
+                shuffle_write += _int(write.get("Shuffle Bytes Written"))
+                records_written += _int(write.get("Shuffle Records Written"))
+                mem_spilled += _int(metrics.get("Memory Bytes Spilled"))
+                disk_spilled += _int(metrics.get("Disk Bytes Spilled"))
+                input_bytes += _int(metrics.get("Input Metrics", {}).get("Bytes Read"))
+                output_bytes += _int(
+                    metrics.get("Output Metrics", {}).get("Bytes Written")
+                )
         except OSError:
             continue
 
@@ -241,6 +302,11 @@ def build_session(config: SparkDedupConfig, *, eventlog_dir: Path | None = None)
         .config("spark.executor.memory", config.executor_memory)
         .config("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
         .config("spark.sql.adaptive.enabled", "false")
+        .config(
+            "spark.sql.parquet.enableVectorizedReader",
+            "true" if config.parquet_vectorized_reader else "false",
+        )
+        .config("spark.sql.parquet.columnarReaderBatchSize", str(config.parquet_batch_size))
         .config("spark.ui.enabled", "false")
         # EventLog 是 Spill 指标的唯一来源，必须开
         .config("spark.eventLog.enabled", "true")
@@ -411,27 +477,37 @@ def dedup_shards(
         if rows_in is None:
             rows_in = int(frame.count())
 
-        # ---- L1：全局精确去重 ----
-        if config.enable_exact_dedup:
-            deduped = frame.dropDuplicates(["content_sha256"])
+        # ---- L1：精确去重 + 仓库级截断 ----
+        # 决策只依赖小列；宽行（content）不参与 shuffle —— 见 low_memory_join 的文档。
+        decision_cols = ["doc_id", "content_sha256", "repo_name", "lang", "size_bytes"]
+        if config.low_memory_join:
+            keys = frame.select(*decision_cols)
         else:
-            deduped = frame
-        # persist：下面的窗口与写盘都要用同一份结果，否则每步都会重新 scan + shuffle。
-        deduped = deduped.persist(StorageLevel.MEMORY_AND_DISK)
-        rows_after_dedup = int(deduped.count())
+            keys = frame  # 朴素路径：整行进 shuffle（6 GB 下会 OOM，留作对照实验）
 
-        # ---- 仓库级截断 ----
+        if config.enable_exact_dedup:
+            keys = keys.dropDuplicates(["content_sha256"])
+        keys = keys.persist(StorageLevel.MEMORY_AND_DISK)
+        rows_after_dedup = int(keys.count())
+
         if config.enable_repo_truncation:
             window = Window.partitionBy("repo_name", "lang").orderBy(
                 F.col("size_bytes").desc(), F.col("doc_id").asc()
             )
-            truncated = (
-                deduped.withColumn("_rank", F.row_number().over(window))
+            keys = (
+                keys.withColumn("_rank", F.row_number().over(window))
                 .filter(F.col("_rank") <= config.repo_max_files)
                 .drop("_rank")
             )
+
+        if config.low_memory_join:
+            kept_ids = keys.select("doc_id")
+            rows_after_truncation = int(kept_ids.count())
+            truncated = frame.join(kept_ids, on="doc_id", how="inner")
+            keys.unpersist()
         else:
-            truncated = deduped
+            truncated = keys
+            rows_after_truncation = int(truncated.count())
 
         # ---- 落盘（先写 Spark 临时目录，再收养） ----
         staging = output_dir / _SPARK_STAGE_DIR
@@ -445,7 +521,6 @@ def dedup_shards(
         )
         records = adopt_spark_output(staging, output_dir)
         shutil.rmtree(staging, ignore_errors=True)
-        deduped.unpersist()
         rows_after_truncation = sum(record.rows for record in records)
     finally:
         if own_session:

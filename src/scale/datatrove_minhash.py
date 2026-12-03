@@ -162,6 +162,9 @@ class DatatroveMinhashResult:
     stage_seconds: dict[str, float] = field(default_factory=dict)
     work_dir: str = ""
     config: dict[str, Any] = field(default_factory=dict)
+    #: 本次是否**复用了已有中间产物**（datatrove 的四个阶段都会跳过已完成的输出）。
+    #: 为 True 时 `elapsed_sec` 接近 0 —— 那是"没干活"，不是"跑得飞快"。
+    reused_existing: bool = False
 
     @property
     def removed(self) -> int:
@@ -179,6 +182,7 @@ class DatatroveMinhashResult:
             "shards_out": self.shards_out,
             "removed_by_cluster": self.removed_by_cluster,
             "elapsed_sec": round(self.elapsed_sec, 3),
+            "reused_existing": self.reused_existing,
             "stage_seconds": {k: round(v, 2) for k, v in self.stage_seconds.items()},
             "work_dir": self.work_dir,
             "config": self.config,
@@ -382,14 +386,21 @@ def dedup_minhash_datatrove(
     # Filter 丢弃的恰好是并查集判定的重复，因此 kept + removed 就是本语言的输入量。
     rows_in = rows_kept + removed_by_cluster
 
+    elapsed = time.perf_counter() - started
+    # 四个阶段全部跳过时总耗时通常 < 1 s；用阈值标记出来，避免报告把它当成真实吞吐。
+    reused = elapsed < 1.0 and rows_kept > 0
+    if reused and progress is not None:
+        progress(f"[L2-dt:{code_lang}] 复用已有中间产物（耗时 {elapsed:.2f}s 不具参考价值）")
+
     return DatatroveMinhashResult(
         code_lang=code_lang,
         rows_in=rows_in,
         rows_kept=rows_kept,
         shards_out=len(records),
         removed_by_cluster=removed_by_cluster,
-        elapsed_sec=time.perf_counter() - started,
+        elapsed_sec=elapsed,
         stage_seconds=stage_seconds,
+        reused_existing=reused,
         work_dir=str(work),
         config={
             "engine": "datatrove",

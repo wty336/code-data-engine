@@ -1,0 +1,50 @@
+{
+  "peak_rss_mb_start": 70.5,
+  "threshold": 0.9,
+  "threshold_source": "v1-aligned",
+  "v1_vs_v2": {
+    "compare": {
+      "intersection": 20490,
+      "jaccard": 0.895112,
+      "only_v1": 250,
+      "only_v2": 2151,
+      "v1_kept": 20740,
+      "v2_kept": 22641
+    },
+    "corpus_size": 27258,
+    "embedding_cache": "/tmp/v1emb.npz",
+    "encoder": "BAAI/bge-small-en-v1.5",
+    "peak_reset_supported": {
+      "v1": true,
+      "v2": true
+    },
+    "scope": {
+      "note": "范围不同，不可与本文件的 faiss 模式结果混表",
+      "v1_pipeline": "L1 exact + L2 MinHash(256-perm) + L3 semantic",
+      "v2_pipeline": "L3 only (K-Means cluster-wise)"
+    },
+    "text_source": "instruction",
+    "v1": {
+      "elapsed_sec": 47.989,
+      "embedding_cached": true,
+      "peak_rss_mb": 2100.4,
+      "stats": {
+        "diversity_after_l3": 0.157,
+        "diversity_before_l3": 0.1385,
+        "input_count": 27258,
+        "kept_count": 20740,
+        "l1_exact_dropped": 0,
+        "l2_minhash_dropped": 2478,
+        "l3_semantic_dropped": 4040
+      }
+    },
+    "v1_documented_baseline_sec": 2375.0,
+    "v2": {
+      "clusters": 256,
+      "elapsed_sec": 1.045,
+      "peak_rss_mb": 2048.5
+    },
+    "v2_speedup_vs_documented_baseline": 2272.73,
+    "v2_speedup_vs_measured_v1": 45.92
+  }
+}

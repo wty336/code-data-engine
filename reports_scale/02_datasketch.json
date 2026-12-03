@@ -1,0 +1,40 @@
+{
+  "datasketch": [
+    {
+      "before_rss_mb": 113.9,
+      "elapsed_sec": 16.706,
+      "label": "datasketch-50000",
+      "peak_reset": false,
+      "peak_rss_mb": 168.3,
+      "result": {
+        "documents": 50000
+      },
+      "rss_growth_mb": 54.4
+    },
+    {
+      "before_rss_mb": 169.6,
+      "elapsed_sec": 67.186,
+      "label": "datasketch-200000",
+      "peak_reset": false,
+      "peak_rss_mb": 333.8,
+      "result": {
+        "documents": 200000
+      },
+      "rss_growth_mb": 164.2
+    },
+    {
+      "before_rss_mb": 337.7,
+      "elapsed_sec": 169.093,
+      "label": "datasketch-500000",
+      "peak_reset": false,
+      "peak_rss_mb": 706.7,
+      "result": {
+        "documents": 500000
+      },
+      "rss_growth_mb": 369.0
+    }
+  ],
+  "peak_rss_mb_start": 70.2,
+  "threshold": 0.92,
+  "threshold_source": "v2-default"
+}

@@ -336,3 +336,72 @@ def test_build_encoder_rejects_unknown_kind() -> None:
 
     with _pytest.raises(ValueError):
         build_encoder("nope")
+
+
+def test_resolve_threshold_aligns_with_v1_for_regression() -> None:
+    """同源回归必须用 V1 的 0.90；纯算法对比用 V2 的 0.92。"""
+    from src.scale.benchmark_v1_vs_v2 import (
+        V1_SEMANTIC_THRESHOLD,
+        V2_SEMANTIC_THRESHOLD,
+        resolve_threshold,
+    )
+
+    assert V1_SEMANTIC_THRESHOLD == 0.90
+    assert V2_SEMANTIC_THRESHOLD == 0.92
+    assert resolve_threshold("v1v2", None) == (0.90, "v1-aligned")
+    assert resolve_threshold("faiss", None) == (0.92, "v2-default")
+    assert resolve_threshold("v1v2", 0.95) == (0.95, "cli")
+
+
+def test_v1v2_scope_is_recorded_to_prevent_mixed_tables() -> None:
+    """V1 是 L1+L2+L3 串联、V2 只有 L3，报告必须能看出范围不同。"""
+    from src.scale.benchmark_v1_vs_v2 import benchmark_v1_vs_v2
+
+    samples = []
+    from src.common.schemas import CodeSample
+
+    # 造 6 条极小的 V1 CodeSample，跑一半流程验证 scope 字段存在
+    for index in range(6):
+        samples.append(
+            CodeSample(
+                id=f"s{index}",
+                source="test",
+                instruction="write a sum function",
+                response="def f(x):\n    return sum(x)\n",
+                extracted_code="def f(x):\n    return sum(x)\n",
+            )
+        )
+    try:
+        result = benchmark_v1_vs_v2(samples, clusters=4)
+    except (RuntimeError, ImportError, ValueError) as exc:  # V1 依赖缺失时跳过而不是判失败
+        import pytest as _pytest
+
+        _pytest.skip(f"V1 pipeline unavailable: {type(exc).__name__}: {exc}")
+    assert "scope" in result
+    assert "L3 only" in result["scope"]["v2_pipeline"]
+    assert "L2" in result["scope"]["v1_pipeline"]
+
+
+def test_parse_eventlog_reads_zstd_compressed_logs(tmp_path: Path) -> None:
+    """Spark 4.x 把事件日志写成 zstd 二进制流，按文本读会一条 TaskEnd 都拿不到。"""
+    zstd = pytest.importorskip("zstandard")
+    lines = [
+        _task_end(remote=100, local=50, written=200, mem_spill=10, disk_spill=20),
+        json.dumps({"Event": "SparkListenerJobStart"}),
+    ]
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    target = tmp_path / "events_1_test.zstd"
+    target.write_bytes(zstd.ZstdCompressor().compress(payload))
+
+    metrics = parse_eventlog(tmp_path)
+    assert metrics.task_count == 1
+    assert metrics.shuffle_read_bytes == 150
+    assert metrics.shuffle_write_bytes == 200
+    assert metrics.memory_bytes_spilled == 10
+    assert metrics.disk_bytes_spilled == 20
+
+
+def test_parse_eventlog_ignores_non_log_files(tmp_path: Path) -> None:
+    (tmp_path / ".appstatus_x.crc").write_bytes(b"\x00" * 8)
+    (tmp_path / "appstatus_x").write_text("", encoding="utf-8")
+    assert parse_eventlog(tmp_path).task_count == 0

@@ -17,6 +17,9 @@
     # kill -9 之后续跑（默认就带 --resume）
     python scripts/run_scale_stage.py --stage 1 --tasks 16 --workers 16
 
+    # Stage 3A：为 L3 与质量分类器算 embedding（CPU 即可，1:1 对应 Stage 1 分片）
+    python scripts/run_scale_stage.py --stage 3 --langs python --embed-device cuda
+
 退出码：``0`` 成功；``2`` 预检阻断；``3`` 漏斗不守恒或缺少 rank（数据不完整，
 绝不允许当作成功往报告里写数字）。
 """
@@ -58,6 +61,20 @@ from src.scale.minhash_external import (
     DEFAULT_NUM_PERM,
     MinhashConfig,
     dedup_minhash,
+)
+from src.scale.ray_embed_score import (
+    DEFAULT_BATCH_SIZE as DEFAULT_EMBED_BATCH_SIZE,
+)
+from src.scale.ray_embed_score import (
+    DEFAULT_MAX_CHARS as DEFAULT_EMBED_MAX_CHARS,
+)
+from src.scale.ray_embed_score import (
+    DEFAULT_MODEL_NAME as DEFAULT_EMBED_MODEL,
+)
+from src.scale.ray_embed_score import (
+    SentenceTransformerEncoder,
+    run_local_embed,
+    run_ray_embed,
 )
 from src.scale.schemas import StageInput
 from src.scale.semdedup_faiss import (
@@ -102,14 +119,17 @@ def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI parser."""
     parser = argparse.ArgumentParser(
         prog="run_scale_stage",
-        description="V2 大规模数据引擎：Stage 0（摄入）与 Stage 1（清洗）的最小驱动。",
+        description=(
+            "V2 大规模数据引擎的最小驱动：Stage 0/1（摄入+清洗）、Stage 2（L1/L2/L3 去重）、"
+            "Stage 3A（向量抽取）。"
+        ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument(
         "--stage",
-        choices=["0", "1", "2", "all"],
+        choices=["0", "1", "2", "3", "all"],
         default="all",
-        help="执行哪个阶段（all = 0 + 1，不含 2）",
+        help="执行哪个阶段（all = 0 + 1，不含 2/3）",
     )
     parser.add_argument(
         "--raw-root",
@@ -149,6 +169,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--driver-memory", default=DEFAULT_DRIVER_MEMORY)
     parser.add_argument(
+        "--l1-output-partitions",
+        type=int,
+        default=64,
+        help="L1 输出分区数（越小单分区越大，sortWithinPartitions 越吃内存）",
+    )
+    parser.add_argument(
+        "--l1-parquet-batch-size",
+        type=int,
+        default=128,
+        help="L1 读取 Parquet 的批大小（关闭向量化读取后生效）",
+    )
+    parser.add_argument(
+        "--l1-vectorized-reader",
+        action="store_true",
+        help="启用 Parquet 向量化读取（默认关闭：4096 行 × 1.7 KB 会在 6 GB 堆内 OOM）",
+    )
+    parser.add_argument(
         "--minhash-perm", type=int, default=DEFAULT_NUM_PERM, help="L2 签名长度"
     )
     parser.add_argument("--minhash-bands", type=int, default=DEFAULT_BANDS, help="L2 band 数")
@@ -179,10 +216,39 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--l3-emb-dir",
         type=Path,
-        help="L3 输入：emb_shard_*.parquet（doc_id/lang/embedding[/quality_score]）",
+        help="L3 输入：embedding 分片目录（doc_id/lang/embedding[/quality_score]）",
     )
     parser.add_argument("--semdedup-clusters", type=int, default=DEFAULT_CLUSTERS)
     parser.add_argument("--semdedup-threshold", type=float, default=DEFAULT_THRESHOLD)
+    # ---- Stage 3（嵌入，供 L3 与质量分类器使用）----
+    parser.add_argument(
+        "--emb-dir",
+        type=Path,
+        help="Stage 3A 输出目录；缺省 <dedup-dir>/emb，1:1 对应 Stage 1 分片索引",
+    )
+    parser.add_argument(
+        "--embed-model", default=DEFAULT_EMBED_MODEL, help="嵌入模型（与 V1 同源才可回归对比）"
+    )
+    parser.add_argument(
+        "--embed-device",
+        default=None,
+        help="cuda / cpu；缺省交给 sentence-transformers 自行选择",
+    )
+    parser.add_argument(
+        "--embed-batch-size", type=int, default=DEFAULT_EMBED_BATCH_SIZE
+    )
+    parser.add_argument("--embed-max-chars", type=int, default=DEFAULT_EMBED_MAX_CHARS)
+    parser.add_argument(
+        "--embed-ray",
+        action="store_true",
+        help="走 Ray Data GPU 路径（需 ray；不保证与 Stage 1 分片 1:1，质量打分不可直接接）",
+    )
+    parser.add_argument("--embed-actors", type=int, default=1, help="Ray GPU actor 数")
+    parser.add_argument(
+        "--embed-limit-rows",
+        type=int,
+        help="Stage 3 冒烟：只编码前 N 条（自动关闭续跑，避免残缺分片被当成完成）",
+    )
     parser.add_argument("--stage1-dir", type=Path, default=Path("data/scale/stage1"))
     parser.add_argument(
         "--langs",
@@ -561,6 +627,9 @@ def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
                 repo_max_files=args.repo_max_files,
                 shuffle_partitions=args.shuffle_partitions,
                 driver_memory=args.driver_memory,
+                output_partitions=args.l1_output_partitions,
+                parquet_vectorized_reader=args.l1_vectorized_reader,
+                parquet_batch_size=args.l1_parquet_batch_size,
             ),
         )
         summary["l1"] = l1.summary()
@@ -647,6 +716,59 @@ def run_stage2(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
     return summary
 
 
+def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """Stage 3A：把 Stage 1 分片编码成 embedding 分片（供 L3 与 3B 打分）。
+
+    为什么它排在 M2 之前也不返工：L3 的输入就是这份向量，``semdedup_faiss`` 早就按
+    ``emb 目录 + *.parquet`` 定好了接口，所以 3A 只是把 L3 缺的那一环补上。
+    本地路径产出与 Stage 1 **同索引**的分片，断点续跑只看 ``.done``；Ray 路径会重分区，
+    不能直接接 3B 的逐分片 join（``score_shards`` 会明确报错）。
+    """
+    stage1_dir = Path(args.stage1_dir)
+    emb_dir = Path(args.emb_dir) if args.emb_dir is not None else Path(args.dedup_dir) / "emb"
+    limit_rows = args.embed_limit_rows
+    resume = not args.no_resume
+    if limit_rows is not None and resume:
+        # 冒烟用的行数上限会把「只编码了前 N 条」的分片写成已完成；显式关掉续跑。
+        print("[stage3] --embed-limit-rows 已给出，自动关闭续跑（冒烟语义）")
+        resume = False
+    # 先确认输入存在再加载模型：sentence-transformers 首次会下 ~130 MB 权重，
+    # 为一条「目录是空的」错误付这个代价毫无必要。
+    if not load_done_records(stage1_dir, verify=False):
+        raise SystemExit(f"{stage1_dir} 下没有已提交分片；先跑 --stage 1 产出 Stage 1")
+
+    if args.embed_ray:
+        summary = run_ray_embed(
+            stage1_dir,
+            emb_dir,
+            model_name=args.embed_model,
+            batch_size=args.embed_batch_size,
+            max_chars=args.embed_max_chars,
+            actors=args.embed_actors,
+            resume=resume,
+            limit_rows=limit_rows,
+        )
+    else:
+        encoder = SentenceTransformerEncoder(
+            args.embed_model,
+            device=args.embed_device,
+            batch_size=args.embed_batch_size,
+        )
+        summary = run_local_embed(
+            stage1_dir,
+            emb_dir,
+            encoder=encoder,
+            batch_size=args.embed_batch_size,
+            max_chars=args.embed_max_chars,
+            languages=langs,
+            resume=resume,
+            limit_rows=limit_rows,
+        )
+    print(_format_summary(summary))
+    print(f"[stage3] 下一步：--stage 2 --only l3 --l3-emb-dir {emb_dir}")
+    return summary
+
+
 def summary_json(summary: dict[str, Any]) -> str:
     """Serialise a summary dict for machine consumption."""
     return json.dumps(summary, ensure_ascii=False, indent=2, default=str)
@@ -701,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["stage1"] = run_stage1(args)
     if args.stage == "2":
         summary["stage2"] = run_stage2(args, langs)
+    if args.stage == "3":
+        summary["stage3"] = run_stage3(args, langs)
     return 0
 
 

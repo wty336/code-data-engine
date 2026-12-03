@@ -473,6 +473,22 @@ def count_shard_rows(shard_dir: Path) -> int:
 # --------------------------------------------------------------------------- #
 # 峰值内存
 # --------------------------------------------------------------------------- #
+def reset_peak_rss() -> bool:
+    """Reset the process's peak-RSS counter (Linux only); return whether it worked.
+
+    `VmHWM` 是**单调不减**的高水位线：同一进程里先跑 A 再跑 B，B 读到的"峰值"至少等于 A 的。
+    这会让"分阶段峰值内存"变得毫无意义（实测踩到：V1/V2 报了同一个数）。
+
+    Linux ≥4.0 允许通过 `/proc/self/clear_refs` 写入 `5` 重置该计数。
+    失败时返回 False，调用方必须自己处理（不能假装测到了）。
+    """
+    try:
+        Path("/proc/self/clear_refs").write_text("5", encoding="ascii")
+        return True
+    except OSError:
+        return False
+
+
 def peak_rss_mb() -> float | None:
     """Return this process's peak resident set size in MiB, or None if unknown.
 

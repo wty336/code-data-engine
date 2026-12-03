@@ -47,6 +47,7 @@ gpu = [
 # CI 只装 ".[dev]"；云端 cde-scale 环境装 ".[dev,scale]"。
 # 源码内这些框架必须懒加载 + pytest.importorskip，否则 CI 会因缺依赖报错。
 scale = [
+    "zstandard>=0.23",
     "polars>=1.0",
     "tree-sitter>=0.22",
     # 单语言 grammar wheel：自带二进制、无需联网，是首选后端。
