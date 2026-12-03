@@ -304,6 +304,10 @@ def build_compatible_sft_kwargs(
         "lr_scheduler_type": str(cfg.get("lr_scheduler_type", "cosine")),
         "bf16": bool(cfg.get("bf16", True)),
         "gradient_checkpointing": bool(cfg.get("gradient_checkpointing", True)),
+        # Reentrant checkpointing rebuilds the graph inside backward and then trips
+        # "expected to mark a variable ready only once" on Qwen3's tied embeddings. The
+        # non-reentrant path checkpoints the same blocks without the nested backward.
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
         "logging_steps": int(cfg.get("logging_steps", 10)),
         "save_steps": int(cfg.get("save_steps", 50)),
         "save_total_limit": int(cfg.get("save_total_limit", 2)),
@@ -397,6 +401,8 @@ def build_compatible_dpo_kwargs(cfg: dict[str, Any], supported_params: set[str])
         "lr_scheduler_type": str(cfg.get("lr_scheduler_type", "cosine")),
         "bf16": bool(cfg.get("bf16", True)),
         "gradient_checkpointing": bool(cfg.get("gradient_checkpointing", True)),
+        # Same reentrant-backward failure as SFT/GRPO; see build_compatible_sft_kwargs.
+        "gradient_checkpointing_kwargs": {"use_reentrant": False},
         "max_length": max_len,
         "max_prompt_length": int(cfg.get("max_prompt_length", 1536)),
         "logging_steps": int(cfg.get("logging_steps", 5)),
