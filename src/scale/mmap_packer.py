@@ -956,7 +956,15 @@ def run_pack(
     if resume and manifest_path.is_file():
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
         if payload.get("schema") == PACK_MANIFEST_SCHEMA:
-            _verify_resume(payload, config=config, fingerprint=fingerprint)
+            expected_tokenizer = (
+                tokenizer_name if encoder is None else getattr(encoder, "name", "injected")
+            )
+            _verify_resume(
+                payload,
+                config=config,
+                fingerprint=fingerprint,
+                tokenizer_name=expected_tokenizer,
+            )
             _notify(progress, f"⏭ 续跑命中：{manifest_path}（配置与输入指纹一致）")
             return _result_from_manifest(payload, manifest_path)
     # 走到这里说明要真的重写：先清掉上一轮的 manifest 与分片。
@@ -1141,6 +1149,7 @@ def _verify_resume(
     *,
     config: PackerConfig,
     fingerprint: dict[str, Any],
+    tokenizer_name: str | None = None,
 ) -> None:
     """Refuse to reuse a pack whose config or inputs differ from the manifest.
 
@@ -1159,6 +1168,17 @@ def _verify_resume(
             "pack 续跑被拒绝：配置与 manifest 不一致 —— "
             + json.dumps(diffs, ensure_ascii=False)
             + "。确认要重打就加 --no-resume（或删掉 pack_manifest.json）。"
+        )
+    stored_tokenizer = (payload.get("tokenizer") or {}).get("name")
+    if (
+        tokenizer_name is not None
+        and stored_tokenizer is not None
+        and stored_tokenizer != tokenizer_name
+    ):
+        raise ValueError(
+            f"pack 续跑被拒绝：tokenizer 与 manifest 不一致 —— "
+            f"manifest={stored_tokenizer!r}，本次={tokenizer_name!r}。"
+            "换词表必须重打（不加 --pack-resume）。"
         )
     stored_fp = payload.get("input_fingerprint")
     if not fingerprint:

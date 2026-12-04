@@ -1310,3 +1310,73 @@ def test_repack_with_shrunk_corpus_leaves_no_stale_shards(tmp_path: Path) -> Non
     assert len(dataset) == second.stats.seqs, "磁盘样本数必须与本次 manifest 一致"
     on_disk = sorted(p.name for p in out_dir.glob("train_*.bin"))
     assert on_disk == [shard.file for shard in second.shards]
+
+
+def test_export_seeds_manifest_records_duplicate_units(tmp_path: Path) -> None:
+    """`seed_manifest.json` 必须如实写出 `duplicate_units`（与陷阱 #13 一致）。"""
+    import json as _json
+
+    from src.scale.seed_exporter import SeedConfig, export_seeds
+
+    scored_root = tmp_path / "scored"
+    final_root = tmp_path / "final"
+    code = _function_doc("dup_fn")
+    rows = [
+        _row("python_00000_000000", code, repo="a/r1", score=3.5, cluster=1),
+        _row("python_00000_000001", code, repo="b/r2", score=3.5, cluster=2),
+        _row("python_00000_000002", _function_doc("unique_fn"), repo="c/r3", score=1.0, cluster=3),
+    ]
+    from src.scale.schemas import CODE_FILE_RECORD_ARROW_SCHEMA
+    from src.scale.sharded_io import commit_shard
+
+    commit_shard(scored_root / "python", 0, rows, schema=CODE_FILE_RECORD_ARROW_SCHEMA)
+    (final_root / "python").mkdir(parents=True, exist_ok=True)
+    (final_root / "python" / "doc_ids.jsonl").write_text(
+        "\n".join(
+            _json.dumps({"doc_id": r["doc_id"], "cluster_id": r["cluster_id"]})
+            for r in rows
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    out_path = tmp_path / "exports" / "python_oss_seeds.parquet"
+    result = export_seeds(
+        final_root=final_root,
+        scored_root=scored_root,
+        out_path=out_path,
+        config=SeedConfig(quantile=0.5, target=5, min_lines=1, max_lines=200),
+    )
+    assert result.duplicate_units == 1
+    manifest = _json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    assert manifest["duplicate_units"] == 1
+
+
+def test_pack_resume_rejects_tokenizer_change(tmp_path: Path) -> None:
+    class OtherEncoder(FakeEncoder):
+        name = "other-tokenizer"
+
+    scored_root, final_root = _pack_corpus(tmp_path)
+    out_dir = tmp_path / "packed"
+    kwargs = {
+        "final_root": final_root,
+        "scored_root": scored_root,
+        "out_dir": out_dir,
+        "langs": ["python", "javascript"],
+        "config": PackerConfig(
+            seq_len=8,
+            language_mix={"python": 0.6, "javascript": 0.4},
+            buckets=2,
+            shard_tokens=16,
+        ),
+        "work_dir": tmp_path / "work",
+    }
+    run_pack(**kwargs, encoder=FakeEncoder())
+    with pytest.raises(ValueError, match="tokenizer"):
+        run_pack(**kwargs, encoder=OtherEncoder(), resume=True)
+
+
+def test_stratified_sample_respects_target_when_min_quota_exceeds_budget() -> None:
+    candidates = [_mk_candidate(cluster, index) for cluster in range(3) for index in range(2)]
+    chosen = stratified_sample(candidates, target=5, seed=1, min_cluster_quota=2)
+    assert len(chosen) == 5

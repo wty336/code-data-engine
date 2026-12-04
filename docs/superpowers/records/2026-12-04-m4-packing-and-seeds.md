@@ -17,17 +17,17 @@
 ```text
 新增实现：
   src/scale/final_corpus.py       420 行   最终清单 + cluster_id 回填（C1–C3）
-  src/scale/mmap_packer.py      1,308 行   4A 打包（配比/仓库拼接/FIM/Shuffle/tokenize/mmap）
-  src/scale/seed_exporter.py      726 行   4B 种子导出（分位数池 + AST + 按簇分层 + CodeSample）
-  src/scale/report_writer.py      507 行   报告 04/05 渲染（C6）
-  scripts/bench_mmap_loader.py    262 行   DataLoader 吞吐/IOPS 压测 + 预热 + .bin 往返校验
-  scripts/run_scale_stage.py      +230 行   --stage 4（finalize,pack,bench,seeds,report）
+  src/scale/mmap_packer.py      1,421 行   4A 打包（配比/仓库拼接/FIM/Shuffle/tokenize/mmap）
+  src/scale/seed_exporter.py      757 行   4B 种子导出（分位数池 + AST + 按簇分层 + CodeSample）
+  src/scale/report_writer.py      512 行   报告 04/05 渲染（C6）
+  scripts/bench_mmap_loader.py    269 行   DataLoader 吞吐/IOPS 压测 + 预热 + .bin 往返校验
+  scripts/run_scale_stage.py      +233 行   --stage 4（finalize,pack,bench,seeds,report）
 
 新增测试：
-  tests/test_scale_mmap_and_seeds.py  1,312 行 / 51 条
+  tests/test_scale_mmap_and_seeds.py  1,382 行 / 54 条
 
 验收：
-  本地 pytest        644 passed / 7 skipped（基线 593 / 7，新增 51 条全绿）
+  本地 pytest        647 passed / 7 skipped（基线 593 / 7，新增 54 条全绿）
   ruff check         M4 新增文件零告警（仓库仍为文档记载的 5 条历史告警，未动 V1）
 ```
 
@@ -74,12 +74,12 @@ Python P90 只有 **3.28**。`quality_score >= 4.0` 在最终池里几乎必然�
 | # | 模块 | 规范章节 | 状态 | 实际行数 |
 | :--- | :--- | :--- | :--- | ---: |
 | 1 | **`src/scale/final_corpus.py`** | §3.6 前置（C1–C3） | ✅ 新建 | 420 |
-| 2 | **`src/scale/mmap_packer.py`** | §3.6 4A | ✅ 新建 | 1,308 |
-| 3 | **`src/scale/seed_exporter.py`** | §3.6 4B | ✅ 新建 | 726 |
-| 4 | **`scripts/bench_mmap_loader.py`** | §3.6 4A-5 | ✅ 新建 | 262 |
-| 5 | **`src/scale/report_writer.py`** | §4 报告 04/05 | ✅ 新建 | 499 |
-| 6 | `scripts/run_scale_stage.py`（`--stage 4`） | 驱动 | ✅ 增量 | +230 |
-| 7 | **`tests/test_scale_mmap_and_seeds.py`** | §5 M4 验收 | ✅ 46 条 | 1,189 |
+| 2 | **`src/scale/mmap_packer.py`** | §3.6 4A | ✅ 新建 | 1,421 |
+| 3 | **`src/scale/seed_exporter.py`** | §3.6 4B | ✅ 新建 | 757 |
+| 4 | **`scripts/bench_mmap_loader.py`** | §3.6 4A-5 | ✅ 新建 | 269 |
+| 5 | **`src/scale/report_writer.py`** | §4 报告 04/05 | ✅ 新建 | 512 |
+| 6 | `scripts/run_scale_stage.py`（`--stage 4`） | 驱动 | ✅ 增量 | +233 |
+| 7 | **`tests/test_scale_mmap_and_seeds.py`** | §5 M4 验收 | ✅ 54 条 | 1,382 |
 
 ---
 
@@ -199,9 +199,10 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 
 ### 4.2 `decontam_max_sim` 从哪来
 
-`decontam/<lang>/removed.jsonl` 只记**被移除**的文档，幸存者没有相似度分。因此
-`decontam_max_sim` 对幸存者恒为 `0.0`（"未命中任何题库"是它的语义），**不是缺失**。
-这一点必须在 docstring 与报告里写清，否则会被误读成"没算过"。
+`decontam/<lang>/removed.jsonl` 只记**被移除**的文档，幸存者没有精确的最大余弦值（可能处于
+0.84 这种"低于 0.85 但非零"的区间）。因此 `meta` 记为 `decontam_max_sim = null`、
+`decontam_flagged = false`、`decontam_threshold = 0.85`（直接引用 3D 的阈值常量）——
+语义是"已过 3D 筛查且未越过阈值"，避免把"未记录最大分"误写成 `0.0`（见陷阱 #13）。
 
 ---
 

@@ -453,8 +453,9 @@ def stratified_sample(
         random.Random(seed).shuffle(keys)
         return [ranked(groups[key])[0] for key in keys[:target]]
 
-    quotas = {key: min_cluster_quota for key in groups}
-    remaining = target - len(quotas)
+    effective_floor = min(min_cluster_quota, max(1, target // len(groups)))
+    quotas = {key: min(effective_floor, len(items)) for key, items in groups.items()}
+    remaining = target - sum(quotas.values())
     if remaining > 0:
         weights = {key: len(items) for key, items in groups.items()}
         total_weight = sum(weights.values())
@@ -568,6 +569,7 @@ class SeedResult:
             "quality_min": self.quality_min,
             "quality_max": self.quality_max,
             "quality_mean": self.quality_mean,
+            "duplicate_units": self.duplicate_units,
             "elapsed_sec": round(self.elapsed_sec, 3),
             "config": self.config,
         }
