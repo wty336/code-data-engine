@@ -1380,3 +1380,21 @@ def test_stratified_sample_respects_target_when_min_quota_exceeds_budget() -> No
     candidates = [_mk_candidate(cluster, index) for cluster in range(3) for index in range(2)]
     chosen = stratified_sample(candidates, target=5, seed=1, min_cluster_quota=2)
     assert len(chosen) == 5
+
+
+def test_fim_rate_independent_of_mix_fraction() -> None:
+    """FIM 抽签不能与配比抽样共用同一个哈希，否则被 mix 裁过的语言条件偏置。
+
+    复现过的真实缺陷：cpp 的 keep 比例 0.462 < fim_rate 0.5，导致幸存 cpp 文档
+    **全部**被 FIM（整体 64.1% 而不是 50%）。
+    """
+    from src.scale.mmap_packer import PackerConfig, apply_fim, stable_unit
+
+    config = PackerConfig(fim_rate=0.5, seed=0)
+    body = "def f(x):\n    a = 1\n    b = 2\n    return a + b\n"
+    ids = [f"cpp_00000_{index:06d}" for index in range(4000)]
+    # 模拟 mix 先按同一 hash 只保留 46% 的文档（cpp 的实际情形）
+    kept = [doc_id for doc_id in ids if stable_unit(doc_id, config.seed) < 0.462]
+    kinds = [apply_fim(body, doc_id=doc_id, config=config).kind for doc_id in kept]
+    rate = sum(1 for kind in kinds if kind != "none") / len(kinds)
+    assert 0.44 <= rate <= 0.56, f"FIM 率 {rate:.3f} 受 mix 抽样影响（应≈0.5）"

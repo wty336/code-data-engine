@@ -239,7 +239,14 @@ def apply_fim(
     行数 < 3 的文件无法切出非空的 prefix/middle/suffix，记 ``reason="too_few_lines"``
     并原样返回 —— 这是**放弃变换**，不是失败，报告里单独计数。
     """
-    if config.fim_rate <= 0.0 or stable_unit(doc_id, config.seed) >= config.fim_rate:
+    # 关键：FIM 的抽签必须与"配比抽样"用**不同的命名空间**。
+    # 两者都按 doc_id 哈希；若共用 `stable_unit(doc_id, seed)`，被 mix 裁过的语言会发生
+    # 条件偏置：cpp 的 keep 比例 0.462 < fim_rate 0.5 ⇒ 幸存的 cpp **全部**被 FIM
+    # （实测 100%，整体 64.1% 而非 50%）。加 ":fim" 后两个决定相互独立。
+    if (
+        config.fim_rate <= 0.0
+        or stable_unit(doc_id + ":fim", config.seed) >= config.fim_rate
+    ):
         return FimOutcome(text=content, kind="none")
 
     lines = content.splitlines(keepends=True)
