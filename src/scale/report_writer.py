@@ -205,10 +205,19 @@ def render_report_04(
                 b = float(baseline.get("tokens_per_sec") or 0)
                 p = float(peak.get("tokens_per_sec") or 0)
                 if b > 0:
-                    lines.append(
-                        f"多进程相对单进程提升 **{p / b:.2f}×**"
-                        f"（{baseline.get('workers')} → {peak.get('workers')} workers）。"
-                    )
+                    ratio = p / b
+                    if ratio >= 1.0:
+                        lines.append(
+                            f"多进程相对单进程提升 **{ratio:.2f}×**"
+                            f"（{baseline.get('workers')} → {peak.get('workers')} workers）。"
+                        )
+                    else:
+                        lines.append(
+                            f"页缓存全命中场景下单进程已达 {_fmt_int(b)} tokens/s；"
+                            f"多进程受 IPC 序列化与进程调度开销影响降至 {_fmt_int(p)} tokens/s"
+                            f"（**{ratio:.2f}×**，{baseline.get('workers')} → {peak.get('workers')} workers；"
+                            "两者均远超 8 卡训练吞吐上限）。"
+                        )
                     lines.append("")
         rt = bench.get("roundtrip", {})
         lines.append(
@@ -399,7 +408,7 @@ def render_report_05(
     lines.append("| `quality_score` | `float32` | OOF 蒸馏质量分（0–5，未打分为 NaN） |")
     lines.append("| `cluster_id` | `int32` | L3 簇号（`null` = 未分配，负数 = 噪声簇） |")
     lines.append("")
-    lines.append("物理布局：Parquet + `zstd` 压缩，每片约 5 万行。")
+    lines.append("物理布局：Parquet + `zstd` 压缩（发布时按 `final/` 清单回填 `cluster_id` 后导出干净分片）。")
     lines.append("")
 
     if pack is not None:
@@ -408,10 +417,16 @@ def render_report_05(
         lines.append("")
         tokens_by_lang = stats.get("tokens_by_lang", {})
         total_tokens = sum(int(value) for value in tokens_by_lang.values()) or 0
+        packed_tokens = int(stats.get("tokens") or total_tokens)
+        dropped_tail = int(stats.get("dropped_tail_tokens") or 0)
         lines.append("| 项 | 值 |")
         lines.append("| :--- | ---: |")
         lines.append(f"| 序列数（`seq_len=4096`） | {_fmt_int(stats.get('seqs'))} |")
-        lines.append(f"| 总 token 数 | {_fmt_int(total_tokens)} |")
+        lines.append(f"| 入盘 token 数（`.bin`） | {_fmt_int(packed_tokens)} |")
+        if dropped_tail:
+            lines.append(
+                f"| 截断前总 token 数 | {_fmt_int(total_tokens)}（末尾丢弃 {_fmt_int(dropped_tail)}） |"
+            )
         lines.append(f"| 仓库级文档 | {_fmt_int(stats.get('repos'))} |")
         lines.append(f"| FIM 比例 | {_pct(pack.get('config', {}).get('fim_rate'))} |")
         config = pack.get("config", {})

@@ -1434,3 +1434,71 @@ def test_report_05_uses_real_ingest_size(tmp_path: Path) -> None:
     plain_text = plain["05"].read_text(encoding="utf-8")
     assert "未提供" in plain_text
     assert "23 GB" not in plain_text
+
+
+def test_report_04_explains_page_cache_when_multiworker_slower() -> None:
+    pack = {
+        "config": {"language_mix": {"python": 1.0}, "buckets": 1, "seq_len": 8, "fim_rate": 0.5},
+        "keep_fractions": {"python": 1.0},
+        "byte_totals_by_lang": {"python": 100},
+        "tokenizer": {"name": "fake", "resolved_path": "x", "vocab_size": 1, "local_files_only": True},
+        "stats": {
+            "docs_read": 4, "docs_selected": 4, "docs_dropped_by_mix": 0,
+            "bytes_by_lang": {"python": 100}, "selected_bytes_by_lang": {"python": 100},
+            "tokens_by_lang": {"python": 50}, "fim_counts": {"none": 4}, "fim_reasons": {},
+            "repos": 2, "files": 4, "seqs": 6, "tokens": 48, "dropped_tail_tokens": 2,
+        },
+        "shards": [{"file": "train_00000.bin"}],
+    }
+    bench = {
+        "runs": [
+            {"workers": 0, "engine": "torch-2.8", "tokens_per_sec": 1000,
+             "samples_per_sec": 100, "iops": 100, "peak_rss_mb": 500},
+            {"workers": 4, "engine": "torch-2.8", "tokens_per_sec": 380,
+             "samples_per_sec": 38, "iops": 38, "peak_rss_mb": 520},
+        ],
+        "roundtrip": {"samples_checked": 8, "ok": True},
+    }
+    text = render_report_04(pack=pack, bench=bench, seeds=None)
+    assert "提升 **0.38×**" not in text
+    assert "页缓存" in text and "0.38×" in text
+
+
+def test_report_05_distinguishes_packed_and_total_tokens() -> None:
+    final = {"totals": {"final": 9}, "langs": {}}
+    pack = {
+        "config": {"fim_rate": 0.5, "language_mix": {"python": 1.0}},
+        "stats": {"seqs": 5, "repos": 3, "tokens": 1600, "dropped_tail_tokens": 20,
+                  "tokens_by_lang": {"python": 1620}},
+        "tokenizer": {"name": "Qwen/Qwen3-4B-Base", "vocab_size": 151643},
+    }
+    text = render_report_05(final=final, pack=pack)
+    assert "入盘 token 数（`.bin`） | 1,600" in text
+    assert "1,620（末尾丢弃 20）" in text
+
+
+def test_seed_collect_candidates_multiprocessing_matches_single_process() -> None:
+    from src.scale.seed_exporter import SeedConfig, collect_candidates
+
+    rows = [
+        _row(f"python_00000_{i:06d}", _function_doc(f"fn_{i % 3}"), repo=f"r/{i}", score=3.5, cluster=i % 2)
+        for i in range(10)
+    ]
+    c_single: dict[str, int] = {}
+    single = collect_candidates(
+        rows,
+        config=SeedConfig(min_lines=1, max_lines=200, workers=1),
+        threshold=2.0,
+        counters=c_single,
+    )
+    c_multi: dict[str, int] = {}
+    multi = collect_candidates(
+        rows,
+        config=SeedConfig(min_lines=1, max_lines=200, workers=2),
+        threshold=2.0,
+        counters=c_multi,
+    )
+    assert [(c.doc_id, c.unit.qualname, c.unit.code) for c in single] == [
+        (c.doc_id, c.unit.qualname, c.unit.code) for c in multi
+    ]
+    assert c_single == c_multi == {"duplicates": 7}

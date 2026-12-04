@@ -102,6 +102,8 @@ class SeedConfig:
     seed: int = 42
     #: 是否允许同一 ``cluster_id`` 之外的簇数不足时放宽（默认不允许，宁可少也不要假均衡）。
     min_cluster_quota: int = 1
+    #: AST 解析并发进程数（``>1`` 使用 spawn 池，3M 演练单进程 18.9 ms/篇，16 核可压至分钟级）。
+    workers: int = 1
 
     def validate(self) -> None:
         if not 0.0 < self.quantile < 1.0:
@@ -114,6 +116,8 @@ class SeedConfig:
             raise ValueError("max_depth 必须 ≥ 1")
         if self.max_units_per_doc < 1:
             raise ValueError("max_units_per_doc 必须 ≥ 1")
+        if self.workers < 1:
+            raise ValueError("workers 必须 ≥ 1")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -125,6 +129,7 @@ class SeedConfig:
             "max_units_per_doc": self.max_units_per_doc,
             "seed": self.seed,
             "min_cluster_quota": self.min_cluster_quota,
+            "workers": self.workers,
         }
 
 
@@ -350,6 +355,60 @@ def _iter_python_rows(
     )
 
 
+def _extract_doc_candidates(
+    payload: tuple[str, str, float, int | None, str, str, SeedConfig],
+) -> list[Candidate]:
+    """Pure worker helper: AST-parse one qualified doc and return top candidates."""
+    doc_id, content, score_value, cluster_id, repo_name, repo_path, config = payload
+    units = extract_units(content, config=config)
+    if not units:
+        return []
+    # 单篇贡献过多时按复杂度取前 N 个：复杂度过高的碎片往往依赖上下文，
+    # 这里只是在"整篇都合格"的前提下做确定性裁剪。
+    units.sort(key=lambda item: (-item.complexity, item.qualname))
+    return [
+        Candidate(
+            doc_id=doc_id,
+            unit=unit,
+            quality_score=score_value,
+            cluster_id=cluster_id,
+            repo_name=repo_name,
+            repo_path=repo_path,
+        )
+        for unit in units[: config.max_units_per_doc]
+    ]
+
+
+def _qualified_payloads(
+    rows: Iterable[dict[str, Any]],
+    *,
+    threshold: float,
+    config: SeedConfig,
+    progress: Callable[[str], None] | None,
+) -> Iterator[tuple[str, str, float, int | None, str, str, SeedConfig]]:
+    seen = 0
+    for row in rows:
+        seen += 1
+        if progress is not None and seen % 20000 == 0:
+            progress(f"   扫描 {seen:,} 篇")
+        score = row.get("quality_score")
+        try:
+            score_value = float(score)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+        if math.isnan(score_value) or score_value < threshold:  # NaN 或低于阈值
+            continue
+        yield (
+            str(row.get("doc_id")),
+            str(row.get("content") or ""),
+            score_value,
+            row.get("cluster_id"),
+            str(row.get("repo_name") or ""),
+            str(row.get("repo_path") or ""),
+            config,
+        )
+
+
 def collect_candidates(
     rows: Iterable[dict[str, Any]],
     *,
@@ -360,47 +419,40 @@ def collect_candidates(
 ) -> list[Candidate]:
     """Filter rows by the quantile threshold and extract units from each.
 
-    ``counters`` 可选；给出时会写入 ``{"duplicates": 被代码级去重跳过的单元数}``，
-    让 manifest 能解释"扫描了多少单元、为什么候选更少"。
+    ``config.workers > 1`` 时用 spawn 进程池并行 ``ast.parse``（``imap`` 保序，因此
+    全局 ``sha256(code)`` 去重结果与单进程完全一致）。``counters`` 可选；给出时会写入
+    ``{"duplicates": 被代码级去重跳过的单元数}``。
     """
     candidates: list[Candidate] = []
-    seen = 0
     code_hashes: set[str] = set()
     duplicates = 0
-    for row in rows:
-        seen += 1
-        if progress is not None and seen % 20000 == 0:
-            progress(f"   扫描 {seen:,} 篇，候选 {len(candidates):,}")
-        score = row.get("quality_score")
-        try:
-            score_value = float(score)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            continue
-        if math.isnan(score_value) or score_value < threshold:  # NaN 或低于阈值
-            continue
-        units = extract_units(str(row.get("content") or ""), config=config)
-        if not units:
-            continue
-        # 单篇贡献过多时按复杂度取前 N 个：复杂度过高的碎片往往依赖上下文，
-        # 这里只是在"整篇都合格"的前提下做确定性裁剪。
-        units.sort(key=lambda item: (-item.complexity, item.qualname))
-        for unit in units[: config.max_units_per_doc]:
-            # 函数级去重：同一段 helper 常被 vendored 到多个仓库，L3 只做文件级去重挡不住。
-            digest = hashlib.sha256(unit.code.encode("utf-8")).hexdigest()
-            if digest in code_hashes:
-                duplicates += 1
-                continue
-            code_hashes.add(digest)
-            candidates.append(
-                Candidate(
-                    doc_id=str(row.get("doc_id")),
-                    unit=unit,
-                    quality_score=score_value,
-                    cluster_id=row.get("cluster_id"),
-                    repo_name=str(row.get("repo_name") or ""),
-                    repo_path=str(row.get("repo_path") or ""),
-                )
-            )
+    payloads = _qualified_payloads(
+        rows, threshold=threshold, config=config, progress=progress
+    )
+
+    def absorb(batch_groups: Iterable[list[Candidate]]) -> None:
+        nonlocal duplicates
+        for doc_candidates in batch_groups:
+            for item in doc_candidates:
+                # 函数级去重：同一段 helper 常被 vendored 到多个仓库，L3 只做文件级去重挡不住。
+                digest = hashlib.sha256(item.unit.code.encode("utf-8")).hexdigest()
+                if digest in code_hashes:
+                    duplicates += 1
+                    continue
+                code_hashes.add(digest)
+                candidates.append(item)
+                if progress is not None and len(candidates) % 20000 == 0:
+                    progress(f"   已收候选 {len(candidates):,} 个（去重 {duplicates:,}）")
+
+    if config.workers <= 1:
+        absorb(_extract_doc_candidates(payload) for payload in payloads)
+    else:
+        import multiprocessing as mp
+
+        # PyArrow 上游可能起过线程池，显式 spawn 避免 Linux fork 继承线程锁。
+        with mp.get_context("spawn").Pool(processes=config.workers) as pool:
+            absorb(pool.imap(_extract_doc_candidates, payloads, chunksize=64))
+
     if progress is not None and duplicates:
         progress(f"   代码级去重：跳过 {duplicates:,} 个重复单元")
     if counters is not None:
@@ -714,6 +766,9 @@ def _build_parser() -> Any:
     parser.add_argument("--max-depth", type=int, default=3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
+        "--workers", type=int, default=1, help="AST 解析并发进程数（M5 全量建议 12–16）"
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=Path("data/scale/exports/python_oss_seeds.parquet"),
@@ -730,6 +785,7 @@ def main(argv: list[str] | None = None) -> int:
         max_lines=args.max_lines,
         max_depth=args.max_depth,
         seed=args.seed,
+        workers=args.workers,
     )
     result = export_seeds(
         final_root=args.final_root,

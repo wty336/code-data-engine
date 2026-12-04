@@ -17,17 +17,17 @@
 ```text
 新增实现：
   src/scale/final_corpus.py       420 行   最终清单 + cluster_id 回填（C1–C3）
-  src/scale/mmap_packer.py      1,421 行   4A 打包（配比/仓库拼接/FIM/Shuffle/tokenize/mmap）
-  src/scale/seed_exporter.py      757 行   4B 种子导出（分位数池 + AST + 按簇分层 + CodeSample）
-  src/scale/report_writer.py      512 行   报告 04/05 渲染（C6）
+  src/scale/mmap_packer.py      1,428 行   4A 打包（配比/仓库拼接/FIM/Shuffle/tokenize/mmap）
+  src/scale/seed_exporter.py      813 行   4B 种子导出（分位数池 + 多进程 AST + 按簇分层）
+  src/scale/report_writer.py      574 行   报告 04/05 渲染（C6）
   scripts/bench_mmap_loader.py    269 行   DataLoader 吞吐/IOPS 压测 + 预热 + .bin 往返校验
-  scripts/run_scale_stage.py      +233 行   --stage 4（finalize,pack,bench,seeds,report）
+  scripts/run_scale_stage.py      +247 行   --stage 4（finalize,pack,bench,seeds,report）
 
 新增测试：
-  tests/test_scale_mmap_and_seeds.py  1,382 行 / 54 条
+  tests/test_scale_mmap_and_seeds.py  1,504 行 / 59 条
 
 验收：
-  本地 pytest        647 passed / 7 skipped（基线 593 / 7，新增 54 条全绿）
+  本地 pytest        652 passed / 7 skipped（基线 593 / 7，新增 59 条全绿）
   ruff check         M4 新增文件零告警（仓库仍为文档记载的 5 条历史告警，未动 V1）
 ```
 
@@ -74,12 +74,12 @@ Python P90 只有 **3.28**。`quality_score >= 4.0` 在最终池里几乎必然�
 | # | 模块 | 规范章节 | 状态 | 实际行数 |
 | :--- | :--- | :--- | :--- | ---: |
 | 1 | **`src/scale/final_corpus.py`** | §3.6 前置（C1–C3） | ✅ 新建 | 420 |
-| 2 | **`src/scale/mmap_packer.py`** | §3.6 4A | ✅ 新建 | 1,421 |
-| 3 | **`src/scale/seed_exporter.py`** | §3.6 4B | ✅ 新建 | 757 |
+| 2 | **`src/scale/mmap_packer.py`** | §3.6 4A | ✅ 新建 | 1,428 |
+| 3 | **`src/scale/seed_exporter.py`** | §3.6 4B | ✅ 新建 | 813 |
 | 4 | **`scripts/bench_mmap_loader.py`** | §3.6 4A-5 | ✅ 新建 | 269 |
-| 5 | **`src/scale/report_writer.py`** | §4 报告 04/05 | ✅ 新建 | 512 |
-| 6 | `scripts/run_scale_stage.py`（`--stage 4`） | 驱动 | ✅ 增量 | +233 |
-| 7 | **`tests/test_scale_mmap_and_seeds.py`** | §5 M4 验收 | ✅ 54 条 | 1,382 |
+| 5 | **`src/scale/report_writer.py`** | §4 报告 04/05 | ✅ 新建 | 574 |
+| 6 | `scripts/run_scale_stage.py`（`--stage 4`） | 驱动 | ✅ 增量 | +247 |
+| 7 | **`tests/test_scale_mmap_and_seeds.py`** | §5 M4 验收 | ✅ 59 条 | 1,504 |
 
 ---
 
@@ -161,8 +161,8 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 
 | 量 | 估算 | 依据 |
 | :--- | ---: | :--- |
-| 选中语料正文 | 约 3~4 GB | 1.47M 篇均值 1.7 KB，配比后按权重裁掉一部分 |
-| 一级桶（文档行） | 约 3~4 GB | 与正文同量级，Parquet+zstd 略小 |
+| 选中语料正文 | 实测 **6.72 GB**（3M 演练） | 1,129,296 篇选中字节：py 4.03 GB + js 1.34 GB + cpp 1.34 GB |
+| 一级桶（文档行） | 约 3~4 GB | `zstd` 压缩后略小于选中原始正文 |
 | 二级桶（仓库文档） | 约 3~4 GB | 只改组织方式，不复制正文 |
 | 单桶峰值内存 | 几十 ~ 一两百 MB | 全量 / 64 桶 |
 
@@ -249,6 +249,9 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 | `test_seed_quantile_not_absolute` | **C4 回归**：分数集中在 2.7 时仍能抽出 Top 20% |
 | `test_seed_cluster_stratified` | C3：各簇都有样本、`cluster_id` 非空 |
 | `test_codesample_contract` | 输出可被 `CodeSample` 直接校验 |
+| `test_fim_rate_independent_of_mix_fraction` | 46% 配比裁切下 FIM 率仍保持 ~0.50（无条件偏置） |
+| `test_report_05_uses_real_ingest_size` | 报告 05 取真实 Stage 0 规模，不硬编码 23 GB |
+| `test_seed_collect_candidates_multiprocessing_matches_single_process` | 多进程 AST 与单进程候选/去重计数逐条一致 |
 
 ---
 
@@ -268,9 +271,9 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 | 10 | **续跑不校验、临时桶不清理** | `resume=True` 直接读旧 manifest 返回（配置/输入变了也复用）；`_work/` 两级桶跑完仍占 6~8 GB | manifest 落 `config` 与 `input_fingerprint`（取 `final_manifest.json` 的 `kept_digest/removed_digest`），不匹配**报错**而不是静默复用；成功后 `shutil.rmtree(work_dir)`，`--keep-work` 可保留 |
 | 11 | **上一轮分片残留会静默混进新包**（收口后评审发现） | `TokenShardWriter` 永远从 `train_00000` 覆写，`run_pack` 不清理非空输出目录，而读取端是**扫描目录**拿分片 → 语料变少时残留的高序号分片被一并读入：实测第二轮只写 1 片，reader 仍读到 3 片（6 样本），而 manifest 只声明 2 条；报告用 manifest、训练用磁盘，两边从此对不上 | 新增 `_clear_previous_outputs()`（连 manifest 一起删，避免"清分片崩在写新 manifest 之前"留下指向已删分片的旧 manifest）；`MmapTokenDataset` 若有 manifest 就与磁盘分片列表**交叉校验**；`bench_mmap_loader` 断言 `samples == manifest.stats.seqs` |
 | 12 | **token 恒等式只在单测里验，运行时不验** | `close()` 的 docstring 与报告 04 都把「入盘 + 丢弃尾 = 分语言计数之和」当结论打印，但 `run_pack` 只赋值求和、从不校验 → 未来改 `close()` 忘了同步，报告会自动印出一个错误等式 | 新增 `_assert_token_identity()` 在 `close()` 后硬校验（与 M1 的 `output_rows == rows_kept` 同一纪律）；manifest/`.idx`/`.bin` 一并改原子落盘（`.bin` 先写 `.tmp` + fsync 再 `os.replace`） |
+| 13 | **种子无函数级去重 / `decontam_max_sim` 语义不准** | 同一段 helper 被 vendored 到多个仓库时重复入选（L3 只做文件级去重）；`decontam_max_sim` 恒写 `0.0`，但幸存者可能 cos=0.84（未越阈），`0.0` 会被读成"与题库完全不像" | `collect_candidates` 按 `sha256(code)` 去重并把 `duplicate_units` 写进 manifest；`meta` 改为 `max_sim=null` + `decontam_flagged=false` + `decontam_threshold`（直接引用 3D 的常量，避免两处漂移） |
 | 14 | **FIM 抽签与配比抽样共用同一个哈希**（云端演练暴露） | 两个决定都按 `stable_unit(doc_id, seed)` 判，被 mix 裁过的语言发生条件偏置：cpp 的 keep 比例 0.462 < `fim_rate` 0.5 ⇒ 幸存 cpp **全部**被 FIM。实测 cpp 100%、js 74.3%、py 49.9%，整体 **64.1%** 而不是 50%，且打出来的包已经带着这个偏置 | FIM 判定改 `stable_unit(doc_id + ":fim", seed)`，两个抽样相互独立；重打后 none/psm/spm = **50.0% / 25.0% / 25.1%**；新增 `test_fim_rate_independent_of_mix_fraction`（4000 id 模拟 46% 配比后断言 FIM≈0.5，旧实现得 1.0） |
 | 15 | **数据集卡片写死全量规模**（云端演练暴露） | 报告 05 §1 硬编码"Python 24 片 / JS 20 片 / C++ 16 片，≈23 GB"——那是 60 片全量的规模。300 万条子集跑出来的**对外数据集卡片**上写着 23 GB，与实际语料不符 | 新增 `--ingest-manifest`：从 Stage 0 `stage_manifest.json` 读真实 `rows_written` / `shards_committed` / `per_lang` 渲染；未提供时明确写"输入规模未提供"而不是编数字；报告改原子写；新增测试断言子集卡片不得出现 23 GB |
-| 13 | **种子无函数级去重 / `decontam_max_sim` 语义不准** | 同一段 helper 被 vendored 到多个仓库时重复入选（L3 只做文件级去重）；`decontam_max_sim` 恒写 `0.0`，但幸存者可能 cos=0.84（未越阈），`0.0` 会被读成"与题库完全不像" | `collect_candidates` 按 `sha256(code)` 去重并把 `duplicate_units` 写进 manifest；`meta` 改为 `max_sim=null` + `decontam_flagged=false` + `decontam_threshold`（直接引用 3D 的常量，避免两处漂移） |
 
 **职责边界**：`repo_document()` 只负责"按给定顺序拼接"，排序由 `group_repo_rows()` 承担。
 两者在生产路径里成对使用，这样拼接保持纯函数、可单测，排序策略也能单独改。
@@ -304,14 +307,16 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 
 1. **配比按字节、不是按 token**：目标 60/20/20，实际 token 占比 **58.51 / 19.53 / 21.95**（cpp +1.95pp）。原因是三语言 token/字节比不同；要严格按 token 配平需要迭代重打。
 2. **配比裁掉 23.4% 的文档**（344,676 / 1,473,972）：python 只有 4.03 GB 而目标占 60%，导致 js 裁 32.7%、cpp 裁 53.8%。这是"最吃紧语言全留、其余按比例裁"的必然结果，不是 bug，但**值得在 M5 前确认 0.6/0.2/0.2 是不是想要的配比**（若要保留全部数据，可改成按实际可用比例的 45/22/33）。
-3. **seeds 比预估慢 3 倍**：实测 AST **18.9 ms/篇**（不是 2–5 ms），12.9 万篇 ⇒ 40 min；全量 13.36M 时这一阶段会到 **~2.5 小时**，M5 前应改成多进程 AST（预计 16× 提速）。
+3. **seeds 比预估慢 3 倍**：实测单进程 AST **18.9 ms/篇**（不是 2–5 ms），12.9 万篇 ⇒ 35 min；全量 13.36M 时单进程会到 ~2.5 小时。现已支持 `--workers` / `--seed-workers`（spawn 多进程保序抽取，M5 前建议开 `--seed-workers 16`）。
 
 ## 9. 云端命令（M5 执行）
 
 ```bash
 # 一键（推荐）：finalize → pack → bench → seeds → report
 python scripts/run_scale_stage.py --stage 4 --only finalize,pack,bench,seeds,report \
-  --pack-tokenizer Qwen/Qwen3-4B-Base --seed-quantile 0.8 --seed-target 20000
+  --pack-tokenizer Qwen/Qwen3-4B-Base --pack-workers 12 \
+  --seed-quantile 0.8 --seed-target 20000 --seed-workers 16 \
+  --ingest-manifest data/scale/stage0/stage_manifest.json
 
 # 分步执行（便于定位问题）：
 # ① 最终清单（C1/C3）
@@ -323,7 +328,7 @@ python -m src.scale.final_corpus \
 python -m src.scale.mmap_packer \
   --final-root data/scale/dedup/final --scored-root data/scale/dedup/scored \
   --out-dir data/scale/packed --tokenizer Qwen/Qwen3-4B-Base \
-  --language-mix python=0.6,javascript=0.2,cpp=0.2 --seq-len 4096 --fim-rate 0.5
+  --language-mix python=0.6,javascript=0.2,cpp=0.2 --seq-len 4096 --fim-rate 0.5 --workers 12
 
 # ③ 吞吐压测
 python scripts/bench_mmap_loader.py --packed-dir data/scale/packed \
@@ -332,7 +337,7 @@ python scripts/bench_mmap_loader.py --packed-dir data/scale/packed \
 # ④ 种子导出（C3/C4）
 python -m src.scale.seed_exporter \
   --final-root data/scale/dedup/final --scored-root data/scale/dedup/scored \
-  --lang python --quantile 0.8 --target 20000 \
+  --lang python --quantile 0.8 --target 20000 --workers 16 \
   --out data/scale/exports/python_oss_seeds.parquet
 
 # ⑤ 报告 04/05（参数以 report_writer.py 的 parser 为准）
@@ -342,8 +347,10 @@ python -m src.scale.report_writer \
   --bench-json reports_scale/04_mmap_loader.json \
   --seed-manifest data/scale/exports/seed_manifest.json \
   --final-manifest data/scale/dedup/final/final_manifest.json \
+  --ingest-manifest data/scale/stage0/stage_manifest.json \
   --release-json data/scale/exports/release.json   # 可选，D6 发布元数据
 
 # 也可直接用驱动（等价，且会把三步串起来）
-python scripts/run_scale_stage.py --stage 4 --only report
+python scripts/run_scale_stage.py --stage 4 --only report \
+  --ingest-manifest data/scale/stage0/stage_manifest.json
 ```

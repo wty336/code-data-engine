@@ -485,6 +485,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed-target", type=int, default=20_000)
     parser.add_argument(
+        "--seed-workers",
+        type=int,
+        default=1,
+        help="4B 种子抽取 AST 解析并发进程数（M5 全量建议 12–16）",
+    )
+    parser.add_argument(
         "--seed-out",
         type=Path,
         default=Path("data/scale/exports/python_oss_seeds.parquet"),
@@ -1475,7 +1481,11 @@ def run_stage4(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
         else:
             from src.scale.seed_exporter import SeedConfig, export_seeds
 
-            config = SeedConfig(quantile=args.seed_quantile, target=args.seed_target)
+            config = SeedConfig(
+                quantile=args.seed_quantile,
+                target=args.seed_target,
+                workers=args.seed_workers,
+            )
             result = export_seeds(
                 final_root=final_root,
                 scored_root=_scored_root(args),

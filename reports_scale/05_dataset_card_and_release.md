@@ -28,14 +28,15 @@
 | `quality_score` | `float32` | OOF 蒸馏质量分（0–5，未打分为 NaN） |
 | `cluster_id` | `int32` | L3 簇号（`null` = 未分配，负数 = 噪声簇） |
 
-物理布局：Parquet + `zstd` 压缩，每片约 5 万行。
+物理布局：Parquet + `zstd` 压缩（发布时按 `final/` 清单回填 `cluster_id` 后导出干净分片）。
 
 ## 3. 打包产物统计
 
 | 项 | 值 |
 | :--- | ---: |
 | 序列数（`seq_len=4096`） | 411,482 |
-| 总 token 数 | 1,685,431,967 |
+| 入盘 token 数（`.bin`） | 1,685,430,272 |
+| 截断前总 token 数 | 1,685,431,967（末尾丢弃 1,695） |
 | 仓库级文档 | 696,040 |
 | FIM 比例 | 50.00% |
 | Tokenizer | `Qwen/Qwen3-4B-Base`（vocab 151,643） |
