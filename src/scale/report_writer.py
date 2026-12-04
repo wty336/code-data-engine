@@ -553,6 +553,7 @@ def _build_parser() -> Any:
     parser.add_argument("--seed-manifest", type=Path)
     parser.add_argument("--final-manifest", type=Path)
     parser.add_argument("--release-json", type=Path)
+    parser.add_argument("--ingest-manifest", type=Path)
     return parser
 
 
@@ -565,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         seed_manifest=args.seed_manifest,
         final_manifest=args.final_manifest,
         release_json=args.release_json,
+        ingest_manifest=args.ingest_manifest,
     )
     print(json.dumps({key: str(value) for key, value in paths.items()}, ensure_ascii=False))
     return 0

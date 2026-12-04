@@ -5,7 +5,7 @@
 > **对应设计规范**：[v2-scale-design](../specs/2026-12-03-code-data-engine-v2-scale-design.md)
 > §3.6 Stage 4A/4B、§4 报告 04/05、§5 M4 行
 > **前置记录**：[M3 完成记录](2026-12-03-m3-completion-record.md)（§11 留下两个钩子）
-> **状态**：✅ **代码 + 离线验收 + 云端 3M 演练完成**（13.36M 全量待 M5）
+> **状态**：✅ **代码 + 离线验收 + 云端 3M 闭环完成**（按 Route A 收口至 M5：报告 01、清洁 Parquet 导出、ModelScope 发布与报告 05 最终刷新）
 >
 > 本文档由 M4 执行计划**原地改写**而来 —— 与 M2/M3 同一纪律：同一阶段只保留一份文档，
 > 收口即改写，不再单独留 plan 副本。
@@ -307,50 +307,47 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 
 1. **配比按字节、不是按 token**：目标 60/20/20，实际 token 占比 **58.51 / 19.53 / 21.95**（cpp +1.95pp）。原因是三语言 token/字节比不同；要严格按 token 配平需要迭代重打。
 2. **配比裁掉 23.4% 的文档**（344,676 / 1,473,972）：python 只有 4.03 GB 而目标占 60%，导致 js 裁 32.7%、cpp 裁 53.8%。这是"最吃紧语言全留、其余按比例裁"的必然结果，不是 bug，但**值得在 M5 前确认 0.6/0.2/0.2 是不是想要的配比**（若要保留全部数据，可改成按实际可用比例的 45/22/33）。
-3. **seeds 比预估慢 3 倍**：实测单进程 AST **18.9 ms/篇**（不是 2–5 ms），12.9 万篇 ⇒ 35 min；全量 13.36M 时单进程会到 ~2.5 小时。现已支持 `--workers` / `--seed-workers`（spawn 多进程保序抽取，M5 前建议开 `--seed-workers 16`）。
+3. **seeds 比预估慢 3 倍**：实测单进程 AST **18.9 ms/篇**（不是 2–5 ms），12.9 万篇 ⇒ 35 min；全量 13.36M 时单进程会到 ~2.5 小时。现已支持 `--workers` / `--seed-workers`（spawn 多进程保序抽取，后续如扩展全量可开 `--seed-workers 16`）。
 
-## 9. 云端命令（M5 执行）
+## 9. 云端收口命令（Route A · M5 执行）
+
+> 本项目已按 **Route A** 以实测 3M 全链路闭环作为主交付结果（见 [设计规范 §5](../specs/2026-12-03-code-data-engine-v2-scale-design.md)）：Stage 4 打包与压测已在云端 3M 语料上完成并写入报告 04/05，M5 仅需导出经 L3+3D 过滤后的纯净 Parquet 分片并发布至 ModelScope，再用 `--release-json` 刷新报告 05。下方同时保留 Stage 4 全流程与 M5 导出/发布命令。
 
 ```bash
-# 一键（推荐）：finalize → pack → bench → seeds → report
+# Route A · M5 第 1 步：导出经过 L3+3D 闭环筛选后的纯净 Parquet（1,473,972 条）+ 数据卡片
+python -m src.scale.modelscope_release export \
+  --final-root data/scale/dedup/final \
+  --scored-root data/scale/dedup/scored \
+  --out-dir data/scale/release_pkg \
+  --card-path reports_scale/05_dataset_card_and_release.md
+
+# Route A · M5 第 2 步：推送至 ModelScope 并抽样回读校验，产出 release.json
+python -m src.scale.modelscope_release publish \
+  --export-dir data/scale/release_pkg \
+  --dataset-id <your_namespace>/code-data-engine-v2-3m \
+  --out-release-json data/scale/release.json \
+  --version v1.0.0 --license MIT --visibility public
+
+# Route A · M5 第 3 步：回写报告 05 §5 ModelScope 发布表（如保留 Stage 0 manifest 可加上 --ingest-manifest）
+python scripts/run_scale_stage.py --stage 4 --only report \
+  --final-root data/scale/dedup/final \
+  --packed-dir data/scale/packed \
+  --seed-out data/scale/exports/python_oss_seeds.parquet \
+  --release-json data/scale/release.json
+
+# --- 完整 Stage 4 从头复现参考（finalize → pack → bench → seeds → report）---
 python scripts/run_scale_stage.py --stage 4 --only finalize,pack,bench,seeds,report \
   --pack-tokenizer Qwen/Qwen3-4B-Base --pack-workers 12 \
   --seed-quantile 0.8 --seed-target 20000 --seed-workers 16 \
-  --ingest-manifest data/scale/stage0/stage_manifest.json
+  --ingest-manifest data/scale/stage0_3m_clean/stage_manifest.json
 
-# 分步执行（便于定位问题）：
-# ① 最终清单（C1/C3）
-python -m src.scale.final_corpus \
-  --l3-root data/scale/dedup/l3 --decontam-root data/scale/dedup/decontam \
-  --out-root data/scale/dedup/final --langs python,javascript,cpp
-
-# ② 打包（C5）
-python -m src.scale.mmap_packer \
-  --final-root data/scale/dedup/final --scored-root data/scale/dedup/scored \
-  --out-dir data/scale/packed --tokenizer Qwen/Qwen3-4B-Base \
-  --language-mix python=0.6,javascript=0.2,cpp=0.2 --seq-len 4096 --fim-rate 0.5 --workers 12
-
-# ③ 吞吐压测
-python scripts/bench_mmap_loader.py --packed-dir data/scale/packed \
-  --out reports_scale/04_mmap_loader.json --workers 0,4,8,16
-
-# ④ 种子导出（C3/C4）
-python -m src.scale.seed_exporter \
-  --final-root data/scale/dedup/final --scored-root data/scale/dedup/scored \
-  --lang python --quantile 0.8 --target 20000 --workers 16 \
-  --out data/scale/exports/python_oss_seeds.parquet
-
-# ⑤ 报告 04/05（参数以 report_writer.py 的 parser 为准）
+# 或直接用 standalone report_writer（同样支持 --ingest-manifest 与 --release-json）：
 python -m src.scale.report_writer \
   --out-dir reports_scale \
   --pack-manifest data/scale/packed/pack_manifest.json \
   --bench-json reports_scale/04_mmap_loader.json \
   --seed-manifest data/scale/exports/seed_manifest.json \
   --final-manifest data/scale/dedup/final/final_manifest.json \
-  --ingest-manifest data/scale/stage0/stage_manifest.json \
-  --release-json data/scale/exports/release.json   # 可选，D6 发布元数据
-
-# 也可直接用驱动（等价，且会把三步串起来）
-python scripts/run_scale_stage.py --stage 4 --only report \
-  --ingest-manifest data/scale/stage0/stage_manifest.json
+  --ingest-manifest data/scale/stage0_3m_clean/stage_manifest.json \
+  --release-json data/scale/release.json
 ```

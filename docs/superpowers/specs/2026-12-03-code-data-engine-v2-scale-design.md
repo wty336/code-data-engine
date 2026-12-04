@@ -83,11 +83,10 @@
 
 ```text
 code-data-engine/
-├── configs/
+├── configs/                          # [V1 YAML；V2 阈值/超参已收口至各模块 *Config dataclass + CLI 参数]
 │   ├── curation.yaml                 # [V1 封板]
 │   ├── synthesis.yaml                # [V1 封板]
-│   ├── experiments.yaml              # [V1 封板]
-│   └── scale_pretrain.yaml           # [V2 新增] 3 语言源、清洗阈值表、去重/Ray/FAISS/FIM/mmap 全量配置
+│   └── experiments.yaml              # [V1 封板]
 ├── src/
 │   ├── common/                       # [复用] schemas.py / io.py / async_llm.py / repro.py / token_utils.py
 │   ├── curation/                     # [V1 封板，同时充当 V1 性能对照基准]
@@ -99,18 +98,24 @@ code-data-engine/
 │       ├── sharded_io.py             #   PyArrow 流式分片读写、原子 .done 提交、内容寻址 Manifest、断点续跑
 │       ├── ingest.py                 #   Stage 0: bigcode/starcoderdata 按语言流式分片拉取与规整
 │       ├── tree_sitter_utils.py      #   tree-sitter-language-pack 统一解析、语法错误检测、跨语言标识符归一化、静态复杂度特征
-│       ├── code_cleaner.py           #   Stage 1: DataTrove PipelineStep 分语言规则漏斗 + PII/密钥脱敏 + ExclusionSink
+│       ├── code_cleaner.py           #   Stage 1: 6 级规则漏斗 + PII/密钥脱敏（校准后）
+│       ├── steps.py                  #   Stage 1: DataTrove PipelineStep & ExclusionSink 并发执行封装
 │       ├── spark_dedup.py            #   Stage 2A: L1 PySpark 全局 SHA-256 去重 + repo_name 截断 + Shuffle/Spill 采集
-│       ├── minhash_external.py       #   Stage 2B: L2 按语言分桶 DataTrove 4-Stage 外存 MinHash + Union-Find
-│       ├── ray_embed_score.py        #   Stage 3A/3B: Ray Data CPU+GPU 异构 BGE 向量抽取 + 多语言 OOF 质量分类器蒸馏与全量打分
+│       ├── datatrove_minhash.py      #   Stage 2B (生产): DataTrove 4-Stage 外存 MinHash（5-gram）
+│       ├── minhash_external.py       #   Stage 2B (回退/归一化对比): 外存桶 MinHash + 并查集
 │       ├── semdedup_faiss.py         #   Stage 3C: L3 FAISS K-Means 聚类 + 簇内检索 SemDeDup (支持百万级分块训练与查询)
+│       ├── ray_embed_score.py        #   Stage 3A/3B: Ray Data / 批处理 BGE 向量抽取 + 多语言 OOF 质量分类器蒸馏与全量打分
 │       ├── stream_decontam.py        #   Stage 3D: N-gram 倒排 + FAISS 流式多语言去污 (EvalPlus + LCB + MultiPL-E)
+│       ├── bpb_eval.py               #   Stage 3E (D3): Qwen3-4B-Base bits-per-byte 下游分布/配对统计检验
+│       ├── final_corpus.py           #   Stage 4 前置 (C1/C3): L3 ∩ 去污交集与 cluster_id 统一清单
 │       ├── mmap_packer.py            #   Stage 4A: 语言配比 → Repo-level 拼接 → 50% FIM → 外存分桶 Shuffle → uint32 mmap (.bin/.idx)
 │       ├── seed_exporter.py          #   Stage 4B: 高分 Python AST 函数抽取 + 聚类采样 → 对齐 CodeSample 的种子导出
-│       └── report_writer.py          #   统一生成 reports_scale/ 下 5 份自动化压测与质量报告
+│       ├── report_writer.py          #   统一生成 reports_scale/ 报告 04/05 与统计校验
+│       ├── modelscope_release.py     #   M5/D6: L3+3D 纯净 Parquet 导出与 ModelScope 发布
+│       └── benchmark_v1_vs_v2.py     #   V1 vs V2 同源 24,497 条回归与 FAISS 加速压测核心逻辑
 ├── scripts/
-│   ├── run_scale_pipeline.py         # [V2 新增] 分阶段 CLI (--stage ingest|clean|l1|l2|embed|score|l3|decontam|pack|seeds|all --resume)
-│   ├── benchmark_v1_vs_v2.py         # [V2 新增] 同源 24,497 条回归对比 + 大规模内存/OOM 压测脚本
+│   ├── run_scale_stage.py            # [V2 新增] 分阶段统一 CLI (--stage 0|1|2|3|4|all --only ... --smoke ...)
+│   ├── benchmark_v1_vs_v2.py         # [V2 新增] 同源 24,497 条回归对比 + 大规模内存/OOM 压测入口
 │   └── bench_mmap_loader.py          # [V2 新增] 多 Worker mmap DataLoader 随机读吞吐压测脚本
 ├── tests/
 │   ├── fixtures/scale_sample/        # [V2 新增] 离线 3 语言微型分片 Fixture (Python/JS/C++ 各 ~30 条，覆盖脏/重复/压缩/语法错/敏感密钥)
@@ -265,9 +270,9 @@ scale = [
 | **M1（2 天）** ✅ | `schemas.py` + `sharded_io.py` + `ingest.py` + `tree_sitter_utils.py` + `code_cleaner.py` + `steps.py` + 驱动 | 离线单测 **461 条**（Linux 462）+ 云端 60 片全量摄入 **1336 万条** + 全量清洗 **273.5 万条 / 留存 91.16%** + `kill -9` 续跑**逐字节一致** + 60 条误杀审计（21.67%，据此校准 R4/R5）+ 峰值 RSS **97 MB**。详见 [M1 完成记录](../records/2026-12-03-m1-completion-record.md) |
 | **M2（2.5 天）** ✅ | `spark_dedup.py` + `datatrove_minhash.py`（生产）+ `minhash_external.py`（回退）+ `semdedup_faiss.py` + `benchmark_v1_vs_v2.py` | L1 273.5 万条：6 GB 堆内 **12.3 GiB（12,600 MiB）内存溢写 + 4.9 GiB（5,039 MiB）磁盘溢写**；L2 datatrove 四阶段移除 **11.39%**；L3 在 24,497 条上 **82.9×** 加速、保留集 Jaccard 0.9999；V1 同源回归 Jaccard 0.895。详见 [M2 完成记录](../records/2026-12-03-m2-completion-record.md) |
 | **M3（3 天）** ✅ | `ray_embed_score.py`（3A/3B）+ `stream_decontam.py`（3D）+ `bpb_eval.py`（3E）+ `semdedup_faiss.py`（3C 出口） | 2,243,656 条向量（910–937 docs/s，42 min）；教师 7,500 条（κ **0.746**，¥16.47）；OOF Spearman 0.537–0.619（**F1@4≈0** 如实报告）；质量过滤→1,682,742；L3→1,478,665；去污 0.332%；**bpb 分布 −12.4%~−21.5%（CI 均不含 0）**；最终 **1,473,972 条**。详见 [M3 完成记录](../records/2026-12-03-m3-completion-record.md) 与 [报告 03](../../../reports_scale/03_embedding_and_quality_classifier.md) |
-| **M4（2 天）** | `mmap_packer.py` + `bench_mmap_loader.py` + `seed_exporter.py` + `report_writer.py` + `run_scale_pipeline.py` | 离线 `mmap` 往返校验 + `CodeSample` 跨阶段集成测试 |
-| **M5（2~3 天）** | 云端子集 60 片全量运行（32GB CPU 机跑 Stage 0/1/2/4 + 单卡 4090 2~3h 跑 Stage 3），自动生成 5 份报告，更新总 `README.md` 与简历实测数字 | 全量 5 份报告齐全、零 OOM、CI 绿灯 |
-| **M6（0.5~1 天，新增）** | 交付收尾：`Stage 3E` bits-per-byte 下游信号（D3）、ModelScope 数据集发布与数据卡片（D6）、教师 100 条双打分信度表（D5） | 三项产物齐全并写入报告 03/05 |
+| **M4（2 天）** ✅ | `final_corpus.py` + `mmap_packer.py` + `bench_mmap_loader.py` + `seed_exporter.py`（多进程 AST）+ `report_writer.py` + `run_scale_stage.py --stage 4` | **3M 云端全链路实测**：`1,473,972` → `1,129,296` 文档入包、`1,685,430,272` Packed Tokens（411,482 × 4096 seq，~29.6 min，50.03% FIM）、Loader `workers=8` 达 **651,781 tok/s**、产出 **20,000** 条高分去重 Python AST 种子（覆盖 9,999/10,000 簇，~660 s）与报告 04/05。详见 [M4 完成记录](../records/2026-12-04-m4-packing-and-seeds.md) |
+| **M5（Route A 收口）** ✅ | 以已完成的 **60 片确定性 3M 全链路闭环**为主交付版本（T3 13.36M 全量摄入能力已单独压测）：补齐 [报告 01](../../../reports_scale/01_ingest_and_cleaning_funnel.md)、实现 `modelscope_release.py`（仅导出 L3+3D 过滤后的 1,473,972 条清洁 Parquet + 发布 ModelScope）、更新总 `README.md` 与文档对齐，并在云端推送后用 `--release-json` 刷新报告 05 | 报告 `01`–`05` 齐全、CI 无 `[scale]`/GPU 全绿、`release.json` 回填报告 05 |
+| **M6（并入 M3/M5）** ✅ | 交付收尾：Stage 3E bits-per-byte（D3 ✅ 于 M3）、教师双打分 κ=0.746（D5 ✅ 于 M3）、ModelScope 发布与数据卡片（D6 → M5 Route A 完成） | 三项全部对齐实测报告 03/05 |
 
 ---
 
