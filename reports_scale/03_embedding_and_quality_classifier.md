@@ -2,7 +2,7 @@
 
 > 2026-12-04 在 16 vCPU / 96 GB / RTX 4090 上实测。原始 JSON 见
 > `reports_scale/03*.json`，上游链路见 [报告 02](02_dedup_scale_and_v1_benchmark.md) 与
-> [M3 完成记录](../docs/superpowers/records/2026-12-03-m3-execution-plan.md)。
+> [M3 完成记录](../docs/superpowers/records/2026-12-03-m3-completion-record.md)。
 
 ## 1. 留存漏斗
 
