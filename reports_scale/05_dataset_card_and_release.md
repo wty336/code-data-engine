@@ -1,6 +1,6 @@
 # 报告 05：数据集卡片与发布（Code-Data-Engine V2 清洗语料）
 
-> 面向数据集使用者。由 `src/scale/report_writer.py` 自动渲染于 2026-12-04T03:54:56+00:00；工程细节见 [报告 04](04_mmap_packing_and_seeds.md)。
+> 面向数据集使用者。由 `src/scale/report_writer.py` 自动渲染于 2026-12-04T10:09:54+00:00；工程细节见 [报告 04](04_mmap_packing_and_seeds.md)。
 
 ## 1. 概述
 
@@ -53,7 +53,14 @@
 
 ## 5. ModelScope 发布信息（D6）
 
-_尚未发布。发布时在此填写：数据集 ID、URL、版本号、上传时间、体积。_
+| 项 | 值 |
+| :--- | :--- |
+| `dataset_id` | wtyu336/code-data-engine |
+| `url` | https://modelscope.cn/datasets/wtyu336/code-data-engine |
+| `version` | v1.0.0 |
+| `uploaded_at` | 2026-12-04T10:09:36.284611+00:00 |
+| `license` | MIT |
+| `size` | 1,473,972 rows / 2.39 GiB |
 
 ## 6. 使用方式
 

@@ -1,6 +1,6 @@
 # 报告 04：Stage 4 打包与种子导出（仓库拼接 / FIM / uint32 mmap / 吞吐）
 
-> 由 `src/scale/report_writer.py` 自动渲染于 2026-12-04T03:54:56+00:00。去污结论见 [报告 03](03_embedding_and_quality_classifier.md) §5，本报告不重复。
+> 由 `src/scale/report_writer.py` 自动渲染于 2026-12-04T10:09:54+00:00。去污结论见 [报告 03](03_embedding_and_quality_classifier.md) §5，本报告不重复。
 
 ## 1. 语言配比与文档留存
 
