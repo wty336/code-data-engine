@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -388,31 +389,51 @@ def _default_modelscope_verify(
     dataset_id: str,
     langs: list[str],
     version: str,
+    sample_file: str | None = None,
+    token: str | None = None,
 ) -> bool:
-    """从 ModelScope 远端抽样读取 1 条记录，验证公网/鉴权可读。"""
+    """从 ModelScope 远端下载首个 Parquet 分片抽样校验可读性与 Schema。"""
     try:
-        from modelscope.msdatasets import MsDataset
+        from modelscope.hub.api import HubApi
+        from modelscope.hub.file_download import dataset_file_download
     except ImportError as exc:  # pragma: no cover
         raise RuntimeError(
             "未安装 modelscope，无法校验远端数据集。请执行 `pip install -e '.[scale]'`。"
         ) from exc
 
-    subset = langs[0] if langs else None
-    kwargs: dict[str, Any] = {"split": "train", "use_streaming": True}
-    if subset:
-        kwargs["subset_name"] = subset
-    if version and version != "master":
-        kwargs["version"] = version
+    api = HubApi()
+    if token:
+        api.login(token)
 
-    try:
-        ds = MsDataset.load(dataset_id, **kwargs)
-    except TypeError:
-        kwargs.pop("version", None)
-        ds = MsDataset.load(dataset_id, **kwargs)
+    remote_files = api.get_dataset_files(repo_id=dataset_id, recursive=True)
+    remote_paths = [
+        item.get("Path") or item.get("path") or ""
+        for item in remote_files
+        if isinstance(item, dict)
+    ]
+    target_file = sample_file
+    if not target_file:
+        parquet_candidates = sorted(p for p in remote_paths if p.endswith(".parquet"))
+        target_file = parquet_candidates[0] if parquet_candidates else None
+    if not target_file:
+        raise RuntimeError(
+            f"ModelScope 数据集 {dataset_id} (langs={langs}, version={version}) 远端未发现 Parquet 分片"
+        )
 
-    sample = next(iter(ds), None)
-    if sample is None:
-        raise RuntimeError(f"ModelScope 数据集 {dataset_id} (subset={subset}) 抽样为空")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        local_path = Path(
+            dataset_file_download(
+                dataset_id=dataset_id,
+                file_path=target_file,
+                local_dir=tmpdir,
+                token=token,
+            )
+        )
+        table = pq.read_table(local_path, columns=["doc_id", "content"])
+        if table.num_rows <= 0:
+            raise RuntimeError(
+                f"ModelScope 数据集 {dataset_id} 分片 {target_file} 行数为 0"
+            )
     return True
 
 
@@ -493,6 +514,14 @@ def publish_modelscope_dataset(
         )
 
     rows_by_lang = dict(summary.get("rows_by_lang", {}))
+    shards_by_lang = dict(summary.get("shards_by_lang", {}))
+    first_shard: str | None = None
+    for lang in rows_by_lang:
+        lang_shards = shards_by_lang.get(lang) or []
+        if lang_shards:
+            first_shard = str(lang_shards[0])
+            break
+
     verified = False
     if verify_sample:
         if verifier is not None:
@@ -508,6 +537,8 @@ def publish_modelscope_dataset(
                 dataset_id=dataset_id,
                 langs=list(rows_by_lang.keys()),
                 version=version,
+                sample_file=first_shard,
+                token=resolved_token,
             )
 
     total_rows = int(summary["total_rows"])
