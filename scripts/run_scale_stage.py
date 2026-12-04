@@ -490,6 +490,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("data/scale/exports/python_oss_seeds.parquet"),
     )
     parser.add_argument(
+        "--ingest-manifest",
+        type=Path,
+        default=None,
+        help="Stage 0 的 stage_manifest.json；给了它，报告 05 才会写真实输入规模",
+    )
+    parser.add_argument(
         "--release-json",
         type=Path,
         help="D6 ModelScope 发布元数据（填进报告 05；可不传）",
@@ -1498,6 +1504,7 @@ def run_stage4(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
             seed_manifest=args.seed_out.with_name("seed_manifest.json"),
             final_manifest=final_root / "final_manifest.json",
             release_json=args.release_json,
+            ingest_manifest=args.ingest_manifest,
         )
         summary["report"] = {key: str(value) for key, value in paths.items()}
         print(_format_summary({"stage": "stage4:report", **summary["report"]}))

@@ -26,6 +26,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.scale.sharded_io import atomic_write_text
+
 REPORT_04 = "04_mmap_packing_and_seeds.md"
 REPORT_05 = "05_dataset_card_and_release.md"
 
@@ -303,13 +305,37 @@ def render_report_04(
 # --------------------------------------------------------------------------- #
 # 报告 05
 # --------------------------------------------------------------------------- #
+def _ingest_summary(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Find the ingest counters anywhere in a Stage 0 manifest (shape-tolerant)."""
+    if not payload:
+        return {}
+
+    def find(node: Any) -> dict[str, Any] | None:
+        if isinstance(node, dict):
+            if "rows_written" in node or "rows_read" in node:
+                return node
+            for value in node.values():
+                hit = find(value)
+                if hit is not None:
+                    return hit
+        return None
+
+    return find(payload) or {}
+
+
 def render_report_05(
     *,
     final: dict[str, Any] | None,
     pack: dict[str, Any] | None,
     release: dict[str, Any] | None = None,
+    ingest: dict[str, Any] | None = None,
 ) -> str:
-    """Render the public dataset card (D6)."""
+    """Render the public dataset card (D6).
+
+    ``ingest`` 是 Stage 0 manifest 里那段 intake 计数。**不要把它写成常量**：
+    早期版本硬编码了"Python 24 片 / 20 / 16 片，≈23 GB"（那是 60 片全量的规模），
+    结果 300 万条子集跑出来的数据集卡片上写着 23 GB —— 对外发布的描述与实际语料不符。
+    """
     lines: list[str] = []
     lines.append("# 报告 05：数据集卡片与发布（Code-Data-Engine V2 清洗语料）")
     lines.append("")
@@ -326,9 +352,23 @@ def render_report_05(
         lines.append("_未生成 `final_manifest.json`，语料统计不可用。_")
     else:
         totals = final.get("totals", {})
+        numbers = _ingest_summary(ingest)
+        if numbers:
+            rows = numbers.get("rows_written") or numbers.get("rows_read")
+            shards = numbers.get("shards_committed") or numbers.get("shards_total")
+            per_lang = numbers.get("per_lang") or {}
+            detail = " / ".join(
+                f"{lang} {_fmt_int(value)}" for lang, value in sorted(per_lang.items())
+            )
+            source = (
+                f"输入 {_fmt_int(rows)} 篇 / {_fmt_int(shards)} 分片"
+                + (f"（{detail}）" if detail else "")
+            )
+        else:
+            source = "输入规模未提供（用 `--ingest-manifest` 指向 Stage 0 的 `stage_manifest.json`）"
         lines.append(
-            f"由 `bigcode/starcoderdata` 子集（Python 24 片 / JavaScript 20 片 / C++ 16 片，"
-            f"≈23 GB）经六级清洗、L1/L2/L3 三级去重、语义质量过滤与评测去污后的最终语料："
+            f"由 `bigcode/starcoderdata` 分片子集（{source}）经六级清洗、"
+            f"L1/L2/L3 三级去重、语义质量过滤与评测去污后的最终语料："
             f"**{_fmt_int(totals.get('final'))} 篇**。"
         )
         lines.append("")
@@ -392,7 +432,10 @@ def render_report_05(
 
     lines.append("## 4. Provenance 与许可")
     lines.append("")
-    lines.append("- **上游**：`bigcode/starcoderdata`（gated，需接受条款）；本引擎只取 60 个分片子集。")
+    lines.append(
+        "- **上游**：`bigcode/starcoderdata`（gated，需接受条款）；本引擎只取给定分片子集"
+        "（本次实际规模以 Stage 0 manifest 为准）。"
+    )
     lines.append(
         "- **许可**：源数据为宽松开源协议白名单过滤后的代码；发布时须逐仓库保留 "
         "`repo_name` / `license` 字段，下游使用需遵守上游协议的署名与再分发条款。"
@@ -455,8 +498,13 @@ def write_reports(
     seed_manifest: Path | None = None,
     final_manifest: Path | None = None,
     release_json: Path | None = None,
+    ingest_manifest: Path | None = None,
 ) -> dict[str, Path]:
-    """Render reports 04 and 05 and return their paths."""
+    """Render reports 04 and 05 and return their paths.
+
+    ``ingest_manifest`` 指向 Stage 0 的 ``stage_manifest.json``；给了它，数据集卡片才会
+    写出**本次真实输入规模**，而不是一段写死的全量描述。
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     pack = _read_json(pack_manifest)
@@ -464,14 +512,13 @@ def write_reports(
     seeds = _read_json(seed_manifest)
     final = _read_json(final_manifest)
     release = _read_json(release_json)
+    ingest = _read_json(ingest_manifest)
 
     path_04 = out_dir / REPORT_04
-    path_04.write_text(
-        render_report_04(pack=pack, bench=bench, seeds=seeds), encoding="utf-8"
-    )
+    atomic_write_text(path_04, render_report_04(pack=pack, bench=bench, seeds=seeds))
     path_05 = out_dir / REPORT_05
-    path_05.write_text(
-        render_report_05(final=final, pack=pack, release=release), encoding="utf-8"
+    atomic_write_text(
+        path_05, render_report_05(final=final, pack=pack, release=release, ingest=ingest)
     )
     return {"04": path_04, "05": path_05}
 

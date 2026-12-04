@@ -1,0 +1,113 @@
+{
+  "pack_manifest": {
+    "bytes_by_lang": {
+      "cpp": 2909575265,
+      "javascript": 1995617978,
+      "python": 4031365291
+    },
+    "docs_dropped_by_mix": 344676,
+    "docs_read": 1473972,
+    "docs_selected": 1129296,
+    "dropped_tail_tokens": 1695,
+    "files": 1129296,
+    "fim_counts": {
+      "none": 564125,
+      "psm": 282256,
+      "spm": 282915
+    },
+    "fim_reasons": {
+      "empty_middle": 30
+    },
+    "repos": 696040,
+    "selected_bytes_by_lang": {
+      "cpp": 1342508438,
+      "javascript": 1342053373,
+      "python": 4031365291
+    },
+    "seqs": 411482,
+    "tokens": 1685430272,
+    "tokens_by_lang": {
+      "cpp": 369981087,
+      "javascript": 329228591,
+      "python": 986222289
+    }
+  },
+  "packed_dir": "data/scale/packed",
+  "roundtrip": {
+    "ok": true,
+    "samples_checked": 8
+  },
+  "runs": [
+    {
+      "batch_size": 8,
+      "batches": 100,
+      "bytes_read_mb": 12.5,
+      "elapsed_sec": 0.0333,
+      "engine": "torch-2.8.0+cu128",
+      "iops": 24052.2,
+      "peak_rss_mb": 592.2,
+      "samples": 800,
+      "samples_per_sec": 24052.2,
+      "tokens": 3276800,
+      "tokens_per_sec": 98517798.2,
+      "warmup_batches": 2,
+      "workers": 0
+    },
+    {
+      "batch_size": 8,
+      "batches": 100,
+      "bytes_read_mb": 12.5,
+      "elapsed_sec": 0.0993,
+      "engine": "torch-2.8.0+cu128",
+      "iops": 8054.92,
+      "peak_rss_mb": 597.7,
+      "samples": 800,
+      "samples_per_sec": 8054.92,
+      "tokens": 3276800,
+      "tokens_per_sec": 32992959.5,
+      "warmup_batches": 2,
+      "workers": 4
+    },
+    {
+      "batch_size": 8,
+      "batches": 100,
+      "bytes_read_mb": 12.5,
+      "elapsed_sec": 0.104,
+      "engine": "torch-2.8.0+cu128",
+      "iops": 7695.6,
+      "peak_rss_mb": 601.5,
+      "samples": 800,
+      "samples_per_sec": 7695.6,
+      "tokens": 3276800,
+      "tokens_per_sec": 31521182.2,
+      "warmup_batches": 2,
+      "workers": 8
+    },
+    {
+      "batch_size": 8,
+      "batches": 100,
+      "bytes_read_mb": 12.5,
+      "elapsed_sec": 0.0865,
+      "engine": "torch-2.8.0+cu128",
+      "iops": 9253.66,
+      "peak_rss_mb": 601.5,
+      "samples": 800,
+      "samples_per_sec": 9253.66,
+      "tokens": 3276800,
+      "tokens_per_sec": 37903002.1,
+      "warmup_batches": 2,
+      "workers": 16
+    }
+  ],
+  "samples": 411482,
+  "schema": "scale-mmap-loader-bench/1.0",
+  "seq_len": 4096,
+  "shards": 85,
+  "tokenizer": {
+    "local_files_only": true,
+    "name": "Qwen/Qwen3-4B-Base",
+    "resolved_path": "Qwen/Qwen3-4B-Base",
+    "revision": null,
+    "vocab_size": 151643
+  }
+}

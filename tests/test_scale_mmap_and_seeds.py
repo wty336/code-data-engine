@@ -1398,3 +1398,39 @@ def test_fim_rate_independent_of_mix_fraction() -> None:
     kinds = [apply_fim(body, doc_id=doc_id, config=config).kind for doc_id in kept]
     rate = sum(1 for kind in kinds if kind != "none") / len(kinds)
     assert 0.44 <= rate <= 0.56, f"FIM 率 {rate:.3f} 受 mix 抽样影响（应≈0.5）"
+
+
+def test_report_05_uses_real_ingest_size(tmp_path: Path) -> None:
+    """数据集卡片不能写死全量规模：300 万条子集跑出来就不能标 23 GB。"""
+    from src.scale.report_writer import write_reports
+
+    final = {"totals": {"final": 1473972}, "langs": {}}
+    (tmp_path / "final_manifest.json").write_text(
+        json.dumps(final), encoding="utf-8"
+    )
+    (tmp_path / "ingest_manifest.json").write_text(
+        json.dumps(
+            {
+                "metrics": {
+                    "rows_written": 3000000,
+                    "shards_committed": 60,
+                    "per_lang": {"cpp": 800000, "javascript": 1000000, "python": 1200000},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    paths = write_reports(
+        out_dir=tmp_path / "reports",
+        final_manifest=tmp_path / "final_manifest.json",
+        ingest_manifest=tmp_path / "ingest_manifest.json",
+    )
+    text = paths["05"].read_text(encoding="utf-8")
+    assert "3,000,000" in text and "60 分片" in text
+    assert "23 GB" not in text, "不能把全量规模写进子集的数据集卡片"
+
+    # 不给 ingest 时必须明确说明未提供，而不是编一个数字
+    plain = write_reports(out_dir=tmp_path / "reports2", final_manifest=tmp_path / "final_manifest.json")
+    plain_text = plain["05"].read_text(encoding="utf-8")
+    assert "未提供" in plain_text
+    assert "23 GB" not in plain_text

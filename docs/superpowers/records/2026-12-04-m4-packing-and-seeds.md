@@ -5,7 +5,7 @@
 > **对应设计规范**：[v2-scale-design](../specs/2026-12-03-code-data-engine-v2-scale-design.md)
 > §3.6 Stage 4A/4B、§4 报告 04/05、§5 M4 行
 > **前置记录**：[M3 完成记录](2026-12-03-m3-completion-record.md)（§11 留下两个钩子）
-> **状态**：✅ **代码与离线验收完成（云端全量待 M5）**
+> **状态**：✅ **代码 + 离线验收 + 云端 3M 演练完成**（13.36M 全量待 M5）
 >
 > 本文档由 M4 执行计划**原地改写**而来 —— 与 M2/M3 同一纪律：同一阶段只保留一份文档，
 > 收口即改写，不再单独留 plan 副本。
@@ -268,6 +268,8 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 | 10 | **续跑不校验、临时桶不清理** | `resume=True` 直接读旧 manifest 返回（配置/输入变了也复用）；`_work/` 两级桶跑完仍占 6~8 GB | manifest 落 `config` 与 `input_fingerprint`（取 `final_manifest.json` 的 `kept_digest/removed_digest`），不匹配**报错**而不是静默复用；成功后 `shutil.rmtree(work_dir)`，`--keep-work` 可保留 |
 | 11 | **上一轮分片残留会静默混进新包**（收口后评审发现） | `TokenShardWriter` 永远从 `train_00000` 覆写，`run_pack` 不清理非空输出目录，而读取端是**扫描目录**拿分片 → 语料变少时残留的高序号分片被一并读入：实测第二轮只写 1 片，reader 仍读到 3 片（6 样本），而 manifest 只声明 2 条；报告用 manifest、训练用磁盘，两边从此对不上 | 新增 `_clear_previous_outputs()`（连 manifest 一起删，避免"清分片崩在写新 manifest 之前"留下指向已删分片的旧 manifest）；`MmapTokenDataset` 若有 manifest 就与磁盘分片列表**交叉校验**；`bench_mmap_loader` 断言 `samples == manifest.stats.seqs` |
 | 12 | **token 恒等式只在单测里验，运行时不验** | `close()` 的 docstring 与报告 04 都把「入盘 + 丢弃尾 = 分语言计数之和」当结论打印，但 `run_pack` 只赋值求和、从不校验 → 未来改 `close()` 忘了同步，报告会自动印出一个错误等式 | 新增 `_assert_token_identity()` 在 `close()` 后硬校验（与 M1 的 `output_rows == rows_kept` 同一纪律）；manifest/`.idx`/`.bin` 一并改原子落盘（`.bin` 先写 `.tmp` + fsync 再 `os.replace`） |
+| 14 | **FIM 抽签与配比抽样共用同一个哈希**（云端演练暴露） | 两个决定都按 `stable_unit(doc_id, seed)` 判，被 mix 裁过的语言发生条件偏置：cpp 的 keep 比例 0.462 < `fim_rate` 0.5 ⇒ 幸存 cpp **全部**被 FIM。实测 cpp 100%、js 74.3%、py 49.9%，整体 **64.1%** 而不是 50%，且打出来的包已经带着这个偏置 | FIM 判定改 `stable_unit(doc_id + ":fim", seed)`，两个抽样相互独立；重打后 none/psm/spm = **50.0% / 25.0% / 25.1%**；新增 `test_fim_rate_independent_of_mix_fraction`（4000 id 模拟 46% 配比后断言 FIM≈0.5，旧实现得 1.0） |
+| 15 | **数据集卡片写死全量规模**（云端演练暴露） | 报告 05 §1 硬编码"Python 24 片 / JS 20 片 / C++ 16 片，≈23 GB"——那是 60 片全量的规模。300 万条子集跑出来的**对外数据集卡片**上写着 23 GB，与实际语料不符 | 新增 `--ingest-manifest`：从 Stage 0 `stage_manifest.json` 读真实 `rows_written` / `shards_committed` / `per_lang` 渲染；未提供时明确写"输入规模未提供"而不是编数字；报告改原子写；新增测试断言子集卡片不得出现 23 GB |
 | 13 | **种子无函数级去重 / `decontam_max_sim` 语义不准** | 同一段 helper 被 vendored 到多个仓库时重复入选（L3 只做文件级去重）；`decontam_max_sim` 恒写 `0.0`，但幸存者可能 cos=0.84（未越阈），`0.0` 会被读成"与题库完全不像" | `collect_candidates` 按 `sha256(code)` 去重并把 `duplicate_units` 写进 manifest；`meta` 改为 `max_sim=null` + `decontam_flagged=false` + `decontam_threshold`（直接引用 3D 的常量，避免两处漂移） |
 
 **职责边界**：`repo_document()` 只负责"按给定顺序拼接"，排序由 `group_repo_rows()` 承担。
@@ -285,6 +287,24 @@ train_XXXXX.bin（uint32）+ train_XXXXX.idx（JSON）
 | C4 不写死 4.0 | 单测 + 云端种子包非空 |
 
 ---
+
+## 8.5 云端 3M 演练实测（2026-12-04，服务器）
+
+在 300 万条子集的完整产物上跑通 finalize → pack → bench → seeds → report，作为 M5 全量前的规模验证。
+
+| 步骤 | 结果 | 耗时 |
+| :--- | :--- | ---: |
+| **finalize** | ✅ **1,473,972 条**（py 643,921 / js 482,934 / cpp 347,117），与 M3 记账一致，簇号无缺失 | 10 s |
+| **pack** | 85 片 / 411,482 序列 / **16.85 亿 tokens** / 6.3 GB；FIM none/psm/spm = 50.0/25.0/25.1%；恒等式 True（入盘 1,685,430,272 + 丢弃 1,695） | ~14 min（12 worker） |
+| **bench** | workers=0：98.5M tokens/s、24,052 IOPS；4/8/16 workers 反而降到 31–38M（mmap + 页缓存下 IPC 是净开销） | 秒级 |
+| **seeds** | **20,000 条**，阈值 P80 = 3.1997，AST 候选 145,888，簇覆盖 1,020/1,020，代码级去重跳过 392 | **35 min** |
+| **report** | 报告 04/05 生成（04：配比/FIM/吞吐/种子；05：数据集卡片） | 秒级 |
+
+**三处口径偏差（已在报告 04 §6 登记）**
+
+1. **配比按字节、不是按 token**：目标 60/20/20，实际 token 占比 **58.51 / 19.53 / 21.95**（cpp +1.95pp）。原因是三语言 token/字节比不同；要严格按 token 配平需要迭代重打。
+2. **配比裁掉 23.4% 的文档**（344,676 / 1,473,972）：python 只有 4.03 GB 而目标占 60%，导致 js 裁 32.7%、cpp 裁 53.8%。这是"最吃紧语言全留、其余按比例裁"的必然结果，不是 bug，但**值得在 M5 前确认 0.6/0.2/0.2 是不是想要的配比**（若要保留全部数据，可改成按实际可用比例的 45/22/33）。
+3. **seeds 比预估慢 3 倍**：实测 AST **18.9 ms/篇**（不是 2–5 ms），12.9 万篇 ⇒ 40 min；全量 13.36M 时这一阶段会到 **~2.5 小时**，M5 前应改成多进程 AST（预计 16× 提速）。
 
 ## 9. 云端命令（M5 执行）
 
