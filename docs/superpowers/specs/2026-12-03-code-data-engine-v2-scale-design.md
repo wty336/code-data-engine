@@ -242,13 +242,18 @@ scale = [
 
 ## 4. 压测矩阵与 5 份自动化报告规划
 
+> **Rev 1.3 编号修订（2026-12-04，M4 开工前定稿）**：原「04 = 去污专报、05 = mmap/种子/bpb/ModelScope」
+> 作废。实际落地时 3D 去污与 3E bits-per-byte 的全部结论已写入报告 03（含阈值敏感性
+> `0.80/0.85/0.90` 与按题库归因），单独成篇只会复制表格；而 D6 的数据卡片面向**外部数据集
+> 使用者**，与 04 的工程指标是两类读者。故按**里程碑**重新编号如下（C6）。
+
 所有报告由 `src/scale/report_writer.py` 从各阶段 `stage_manifest.json` 与 benchmark JSON 自动渲染至 `reports_scale/`：
 
 1. **`01_ingest_and_cleaning_funnel.md`**：3 语言摄入统计、6 级清洗漏斗表（按语言拆解留存率）、峰值内存与吞吐（`docs/s`, `MB/s`）、断点续跑一致性验证结果、60 条淘汰样本人工误杀审计区。
 2. **`02_dedup_scale_and_v1_benchmark.md`**：PySpark L1 去重与低内存 Shuffle/Disk Spill 统计；DataTrove L2 外存 MinHash 各阶段耗时/临时盘/峰值 RSS 及 `datasketch` OOM 临界点对比；FAISS L3 SemDeDup 在 **V1 同源 24,497 条**上的**绝对吞吐（docs/s、QPS）与 O(N²) 基线复杂度对比**，以及子集全量的性能与多样性（最近邻平均距离）报告。
-3. **`03_ray_hetero_and_quality_distill.md`**：Ray Data 流式背压 vs 串行基线的吞吐与内存曲线；3 语言 OOF 分类器 5 折 Spearman/MAE/F1；**教师信度（100 条双打分的 Cohen's κ / Spearman，D5）**；清洗前后分语言质量分分布直方图统计。
-4. **`04_multilang_decontamination.md`**：EvalPlus + LiveCodeBench + MultiPL-E (JS/C++) 双模流式去污命中统计、语义阈值敏感性扫描表（`0.80 / 0.85 / 0.90`）与 Top-15 边界样例审计。
-5. **`05_mmap_dataloader_and_seeds.md`**：最终语料 Token 总量与语言配比、FIM 比例与序列打包效率、`num_workers=1/4/8/16` 下 `mmap` DataLoader `Tokens/sec` 吞吐表、导出给 V1 的 `python_oss_seeds.parquet` 质量分布与契约校验结果，以及 **Stage 3E 的 bits-per-byte 下游信号表（清洗前 vs 清洗后，分语言，bootstrap CI，D3）** 与 **ModelScope 数据集发布信息与数据卡片摘要（D6）**。
+3. **`03_embedding_and_quality_classifier.md`**：Ray 异构背压 vs 串行基线的吞吐与内存曲线；3 语言 OOF 分类器 5 折 Spearman/MAE/F1；**教师信度（双打分的 Cohen's κ / Spearman，D5）**；L3 全量；**3D 多语言流式去污（EvalPlus + LiveCodeBench + MultiPL-E 双模命中、阈值敏感性、按题库归因）**；**3E bits-per-byte 下游信号（D3）**；清洗前后分语言质量分分布。
+4. **`04_mmap_packing_and_seeds.md`**：语言配比（目标 vs 实际 token 占比）、仓库级拼接与 FIM 比例、Token 总量、`num_workers=0/4/8/16` 下 `mmap` DataLoader `Tokens/sec` 与 IOPS 吞吐表、导出给 V1 的 `python_oss_seeds.parquet` 质量分布与契约校验结果（含分位数阈值与簇覆盖）。
+5. **`05_dataset_card_and_release.md`**：面向外部使用者的数据集卡片 —— schema、许可与 provenance、最终语料统计、**ModelScope 数据集发布信息与数据卡片（D6）**。
 
 ---
 

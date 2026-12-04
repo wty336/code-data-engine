@@ -146,9 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--stage",
-        choices=["0", "1", "2", "3", "all"],
+        choices=["0", "1", "2", "3", "4", "all"],
         default="all",
-        help="执行哪个阶段（all = 0 + 1，不含 2/3）",
+        help="执行哪个阶段（all = 0 + 1，不含 2/3/4）",
     )
     parser.add_argument(
         "--raw-root",
@@ -174,7 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "只跑这些步骤。Stage 2：l1,l2,l3（l3 需 --l3-emb-dir）；"
-            "Stage 3：embed,teacher,score,apply。缺省 Stage2=l1,l2、Stage3=embed"
+            "Stage 3：embed,teacher,score,apply；"
+            "Stage 4：finalize,pack,bench,seeds,report。"
+            "缺省 Stage2=l1,l2、Stage3=embed、Stage4=finalize,pack"
         ),
     )
     parser.add_argument(
@@ -430,6 +432,74 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--sink-dir", type=Path, help="误杀审计样本输出目录")
     parser.add_argument("--stats-dir", type=Path, help="各 rank 计数输出目录")
+    # ---- Stage 4（打包 + 种子 + 报告）----
+    parser.add_argument(
+        "--final-root",
+        type=Path,
+        help="Stage 4 的最终清单输出根目录（缺省 <dedup-dir>/final）",
+    )
+    parser.add_argument(
+        "--packed-dir",
+        type=Path,
+        default=Path("data/scale/packed"),
+        help="Stage 4A 的 mmap 分片输出目录",
+    )
+    parser.add_argument(
+        "--pack-tokenizer",
+        default="Qwen/Qwen3-4B-Base",
+        help="4A 的 tokenizer（必须与最终被训练的基座一致，见约束 C5）",
+    )
+    parser.add_argument("--pack-seq-len", type=int, default=4096)
+    parser.add_argument("--pack-fim-rate", type=float, default=0.5)
+    parser.add_argument(
+        "--pack-language-mix",
+        default="python=0.6,javascript=0.2,cpp=0.2",
+        help="4A 语言配比，形如 python=0.6,javascript=0.2,cpp=0.2",
+    )
+    parser.add_argument("--pack-buckets", type=int, default=64)
+    parser.add_argument("--pack-shard-tokens", type=int, default=20_000_000)
+    parser.add_argument(
+        "--pack-workers",
+        type=int,
+        default=1,
+        help="4A tokenize 进程数（>1 时用 spawn，tokenizer 由子进程自行构建）",
+    )
+    parser.add_argument(
+        "--pack-resume",
+        action="store_true",
+        help=(
+            "4A 续跑：复用已有 pack_manifest.json。会先比对配置与 final/ 输入指纹，"
+            "不一致直接报错（缺省 = 重新打包，与 sharded IO 的 --no-resume 无关）"
+        ),
+    )
+    parser.add_argument(
+        "--keep-work",
+        action="store_true",
+        help="保留 4A 的两级外存桶（默认成功后删除，云端全量约 20~30 GB）",
+    )
+    parser.add_argument(
+        "--seed-quantile",
+        type=float,
+        default=0.8,
+        help="4B 高分池分位点（禁止用绝对分 4.0，见约束 C4）",
+    )
+    parser.add_argument("--seed-target", type=int, default=20_000)
+    parser.add_argument(
+        "--seed-out",
+        type=Path,
+        default=Path("data/scale/exports/python_oss_seeds.parquet"),
+    )
+    parser.add_argument(
+        "--release-json",
+        type=Path,
+        help="D6 ModelScope 发布元数据（填进报告 05；可不传）",
+    )
+    parser.add_argument(
+        "--reports-dir",
+        type=Path,
+        default=Path("reports_scale"),
+        help="Stage 4 报告输出目录",
+    )
     parser.add_argument(
         "--manifest-dir",
         type=Path,
@@ -731,6 +801,24 @@ def _parse_stage3_only(raw: str | None) -> list[str]:
     return steps
 
 
+#: Stage 4 允许的子步骤（按依赖顺序排列）。
+STAGE4_STEPS = ("finalize", "pack", "bench", "seeds", "report")
+
+
+def _parse_stage4_only(raw: str | None) -> list[str]:
+    """Parse Stage 4's ``--only``; default = finalize + pack (the two that produce data)."""
+    if raw is None:
+        return ["finalize", "pack"]
+    allowed = set(STAGE4_STEPS)
+    steps = [item.strip().lower() for item in raw.split(",") if item.strip()]
+    unknown = [step for step in steps if step not in allowed]
+    if unknown:
+        raise SystemExit(f"--only 里有未知的 Stage 4 步骤 {unknown}，可选 {list(STAGE4_STEPS)}")
+    if not steps:
+        raise SystemExit("--only 不能为空")
+    return steps
+
+
 def _parse_teacher_sample(raw: str | None, langs: list[str]) -> dict[str, int]:
     """Resolve ``--teacher-sample`` (e.g. ``1200,600,600``) to a per-language quota."""
     defaults = {"python": 1200, "javascript": 600, "cpp": 600}
@@ -777,6 +865,10 @@ def _emb_root(args: argparse.Namespace) -> Path:
 
 def _scored_root(args: argparse.Namespace) -> Path:
     return Path(args.scored_dir) if args.scored_dir else Path(args.dedup_dir) / "scored"
+
+
+def _final_root(args: argparse.Namespace) -> Path:
+    return Path(args.final_root) if args.final_root else Path(args.dedup_dir) / "final"
 
 
 def _resolve_l3_kept_path(path: Path | None) -> Path:
@@ -1280,6 +1372,139 @@ def run_stage3(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
     return summary
 
 
+# --------------------------------------------------------------------------- #
+# Stage 4：打包 + 吞吐 + 种子 + 报告（M4）
+# --------------------------------------------------------------------------- #
+def run_stage4(args: argparse.Namespace, langs: list[str]) -> dict[str, Any]:
+    """Stage 4 编排：finalize → pack → bench → seeds → report。
+
+    每一步都消费上一步的**落盘产物**而不是内存对象 —— 这样任何一步重跑都不必重算前序，
+    也让"续跑"与"分机器执行"（CPU 打包、GPU 训练机压测）成为可能。
+    """
+    steps = _parse_stage4_only(args.only)
+    final_root = _final_root(args)
+    summary: dict[str, Any] = {
+        "stage": "stage4",
+        "steps": steps,
+        "final_root": str(final_root),
+        "packed_dir": str(args.packed_dir),
+    }
+
+    if "finalize" in steps:
+        from src.scale.final_corpus import build_final_manifest
+
+        # 从 --dedup-dir 推导 l3/decontam，而不是从 final_root 的父目录猜：用户可以把
+        # --final-root 指到别处（例如数据集发布目录），那时父目录里并没有 l3/。
+        dedup_dir = Path(args.dedup_dir)
+        result = build_final_manifest(
+            dedup_dir / "l3", dedup_dir / "decontam", final_root, langs
+        )
+        payload = result.as_dict()
+        summary["finalize"] = {
+            "final": result.total,
+            "by_lang": {lang: stats.final for lang, stats in result.langs.items()},
+            "manifest": str(result.manifest_path),
+            "totals": payload["totals"],
+        }
+        print(_format_summary({"stage": "stage4:finalize", **summary["finalize"]}))
+
+    if "pack" in steps:
+        from src.scale.mmap_packer import PackerConfig, parse_language_mix, run_pack
+
+        config = PackerConfig(
+            seq_len=args.pack_seq_len,
+            fim_rate=args.pack_fim_rate,
+            language_mix=parse_language_mix(args.pack_language_mix),
+            buckets=args.pack_buckets,
+            shard_tokens=args.pack_shard_tokens,
+            workers=args.pack_workers,
+        )
+        result = run_pack(
+            final_root=final_root,
+            scored_root=_scored_root(args),
+            out_dir=args.packed_dir,
+            langs=langs,
+            config=config,
+            tokenizer_name=args.pack_tokenizer,
+            resume=args.pack_resume,
+            keep_work=args.keep_work,
+            progress=print,
+        )
+        summary["pack"] = {
+            "seqs": result.stats.seqs,
+            "tokens": result.stats.tokens,
+            "shards": len(result.shards),
+            "manifest": str(result.manifest_path),
+            "tokens_by_lang": result.stats.tokens_by_lang,
+            "elapsed_sec": round(result.elapsed_sec, 3),
+        }
+        print(_format_summary({"stage": "stage4:pack", **summary["pack"]}))
+
+    if "bench" in steps:
+        import subprocess
+        import sys
+
+        out = Path(args.reports_dir) / "04_mmap_loader.json"
+        # 用子进程而不是 import：`scripts/` 不是包，且压测需要在**独立进程**里起
+        # DataLoader（同一进程里先跑过打包会让 RSS 高水位污染读数）。
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(_REPO_ROOT / "scripts" / "bench_mmap_loader.py"),
+                "--packed-dir", str(args.packed_dir),
+                "--out", str(out),
+            ],
+            cwd=str(_REPO_ROOT),
+            check=False,
+        )
+        if completed.returncode != 0:
+            raise SystemExit(f"bench_mmap_loader 退出码 {completed.returncode}")
+        summary["bench"] = {"out": str(out)}
+
+    if "seeds" in steps:
+        if "python" not in langs:
+            # D4 规定只有 Python 做 AST 出口；缺 Python 时跳过而不是报错，方便端到端冒烟。
+            print("[stage4:seeds] --langs 不含 python，跳过种子导出（Stage 4B 只导 Python）")
+            summary["seeds"] = {"skipped": True, "reason": "no_python_in_langs"}
+        else:
+            from src.scale.seed_exporter import SeedConfig, export_seeds
+
+            config = SeedConfig(quantile=args.seed_quantile, target=args.seed_target)
+            result = export_seeds(
+                final_root=final_root,
+                scored_root=_scored_root(args),
+                out_path=args.seed_out,
+                lang="python",
+                config=config,
+                progress=print,
+            )
+            summary["seeds"] = {
+                "rows": result.rows,
+                "threshold": result.threshold,
+                "clusters_covered": result.clusters_covered,
+                "clusters": result.clusters,
+                "out": str(result.out_path),
+                "manifest": str(result.manifest_path),
+            }
+        print(_format_summary({"stage": "stage4:seeds", **summary["seeds"]}))
+
+    if "report" in steps:
+        from src.scale.report_writer import write_reports
+
+        paths = write_reports(
+            out_dir=Path(args.reports_dir),
+            pack_manifest=Path(args.packed_dir) / "pack_manifest.json",
+            bench_json=Path(args.reports_dir) / "04_mmap_loader.json",
+            seed_manifest=args.seed_out.with_name("seed_manifest.json"),
+            final_manifest=final_root / "final_manifest.json",
+            release_json=args.release_json,
+        )
+        summary["report"] = {key: str(value) for key, value in paths.items()}
+        print(_format_summary({"stage": "stage4:report", **summary["report"]}))
+
+    return summary
+
+
 def summary_json(summary: dict[str, Any]) -> str:
     """Serialise a summary dict for machine consumption."""
     return json.dumps(summary, ensure_ascii=False, indent=2, default=str)
@@ -1346,6 +1571,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["stage2"] = run_stage2(args, langs)
     if args.stage == "3":
         summary["stage3"] = run_stage3(args, langs)
+    if args.stage == "4":
+        summary["stage4"] = run_stage4(args, langs)
     return 0
 
 
