@@ -77,6 +77,8 @@ ruff check src tests scripts
 
 ## Documentation
 
+- **Full Project Walkthrough (Chinese · V1 + V2 End-to-End Guide)**: [docs/PROJECT_WORKFLOW_GUIDE.md](docs/PROJECT_WORKFLOW_GUIDE.md)
+- **ModelScope Public Dataset (V2 Clean Corpus, 1.47M rows / 2.39 GiB)**: [wtyu336/code-data-engine](https://modelscope.cn/datasets/wtyu336/code-data-engine)
 - V1 Architecture Specification (Rev 3): [docs/superpowers/specs/2026-11-28-code-data-engine-design.md](docs/superpowers/specs/2026-11-28-code-data-engine-design.md)
 - V2 Large-Scale Engine Specification: [docs/superpowers/specs/2026-12-03-code-data-engine-v2-scale-design.md](docs/superpowers/specs/2026-12-03-code-data-engine-v2-scale-design.md)
 - Milestone Completion Records: [M0](docs/superpowers/records/2026-12-03-m0-completion-record.md) · [M1](docs/superpowers/records/2026-12-03-m1-completion-record.md) · [M2](docs/superpowers/records/2026-12-03-m2-completion-record.md) · [M3](docs/superpowers/records/2026-12-03-m3-completion-record.md) · [M4](docs/superpowers/records/2026-12-04-m4-packing-and-seeds.md)
